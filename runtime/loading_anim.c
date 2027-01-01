@@ -139,7 +139,7 @@ static void la_paint_text(HWND h, HDC dc, int cw, int ch) {    /* text only: bla
     SetBkMode(m, TRANSPARENT);
     RECT tr = {0, ch / 2 - fh * 2, cw, ch / 2};
     SetTextColor(m, RGB(120, 120, 120));
-    DrawTextA(m, "Koharu: Tomodachi Life: Living the Dream", -1, &tr, DT_CENTER | DT_BOTTOM | DT_SINGLELINE | DT_NOPREFIX);
+    DrawTextA(m, window_title(), -1, &tr, DT_CENTER | DT_BOTTOM | DT_SINGLELINE | DT_NOPREFIX);
     if (note[0]) {
         RECT nr = {0, ch / 2 + fh / 2, cw, ch / 2 + fh * 3};
         SetTextColor(m, RGB(220, 220, 220));

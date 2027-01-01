@@ -2067,7 +2067,7 @@ static void draw_tomo(void) {
         const ImVec2 a(bx + bw * 0.5f - 470.0f * u, by + 330.0f * u), b(bx + bw * 0.5f + 470.0f * u, by + 750.0f * u);
         dl->AddRectFilled(ImVec2(a.x, a.y + 8.0f * u), ImVec2(b.x, b.y + 8.0f * u), IM_COL32(0, 0, 0, 50), 48.0f * u);
         dl->AddRectFilled(a, b, IM_COL32_WHITE, 48.0f * u);
-        t_text(dl, g_ft_title, 46.0f * u, bx + bw * 0.5f, a.y + 95.0f * u, 0.5f, t_col(NAVY, 1), "Quit Tomodachi Life?");
+        t_text(dl, g_ft_title, 46.0f * u, bx + bw * 0.5f, a.y + 95.0f * u, 0.5f, t_col(NAVY, 1), display_rate_choice() ? "Quit Tomodachi Life?" : "Quit the game?");
         t_text(dl, g_ft_small, 30.0f * u, bx + bw * 0.5f, a.y + 170.0f * u, 0.5f, t_col(NAVY, 1), "Anything you haven't saved will be lost.");
         for (int k = 0; k < 2; k++) {
             ImVec2 p(bx + bw * 0.5f + (k ? 30.0f : -330.0f) * u, a.y + 250.0f * u), q(p.x + 300.0f * u, p.y + 90.0f * u);
