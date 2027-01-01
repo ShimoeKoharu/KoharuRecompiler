@@ -484,7 +484,7 @@ def main():
         'tree_files': setup.tree_files(tracked),
         'game_data_version': setup.game_data_version(),
         'game_dll': setup.GAME_DLL,
-        'game_builds': sorted(setup.GAME_BUILDS.values()),
+        'game_builds': {g.id: sorted(g.builds.values()) for g in setup.games.GAMES},
         'built': time.strftime('%Y-%m-%d %H:%M'),
         'toolchain': {'clang': clang_ver, 'linker': 'lld (llvm-mingw)' if a.mingw else 'MSVC link.exe (through clang)'},
         'settings_menu': bool(imgui),          # Dear ImGui built in (F1)
