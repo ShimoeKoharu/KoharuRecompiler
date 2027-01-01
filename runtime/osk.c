@@ -449,7 +449,12 @@ int osk_message(const wchar_t *msg, int question) {
     fill(0, 0, OSK_W, OSK_H, bg);
     rbox(260, 260, OSK_W - 520, OSK_H - 520, 30, rgb(28, 28, 32), keyf, 4);
     text(g_f_text, white, 320, 300, OSK_W - 640, OSK_H - 700, msg, -1, DT_CENTER | DT_WORDBREAK);
-    text(g_f_small, grey, 320, OSK_H - 380, OSK_W - 640, 60, question ? L"Ⓐ Yes      Ⓑ No" : L"Ⓐ OK", -1, DT_CENTER | DT_SINGLELINE);
+#ifdef OSK_SOFT
+    const wchar_t *keys = question ? L"A  Yes          B  No" : L"A  OK";      /* (the fonts there have no round letters) */
+#else
+    const wchar_t *keys = question ? L"Ⓐ Yes      Ⓑ No" : L"Ⓐ OK";
+#endif
+    text(g_f_small, grey, 320, OSK_H - 380, OSK_W - 640, 60, keys, -1, DT_CENTER | DT_SINGLELINE);
     GdiFlush();
     EnterCriticalSection(&g_lock);
     for (size_t i = 0, n = (size_t)OSK_W * OSK_H; i < n; i++) g_px[i] |= 0xff000000u;
@@ -779,3 +784,55 @@ int osk_inline_image(uint8_t *dst, int w, int h, int pitch) {
     g_in_drawn = g_in_ver;
     return 1;
 }
+
+/* ---------------------------------------------------------------- the same picture for other pages (osk_canvas.h) */
+#include "osk_canvas.h"
+static COLORREF cv_rgb(uint32_t c) { return RGB(c >> 16 & 255, c >> 8 & 255, c & 255); }
+int cv_open(void) {
+    InitOnceExecuteOnce(&g_once, osk_init, NULL, NULL);
+    if (!nvn_front_osk_ready() || !setup_gdi()) return 0;
+    EnterCriticalSection(&g_lock); g_qn = 0; LeaveCriticalSection(&g_lock);
+    return 1;
+}
+void cv_close(void) {
+    g_closed_at = GetTickCount64();
+    InterlockedExchange(&g_on, 0);
+    nvn_front_osk_redraw();                         /* the frame without the page */
+}
+uint32_t *cv_pixels(void) { GdiFlush(); return g_px; }
+void cv_fill(int x, int y, int w, int h, uint32_t c) { fill(x, y, w, h, cv_rgb(c)); }
+void cv_box(int x, int y, int w, int h, int corner, uint32_t f, uint32_t edge, int pen) { rbox(x, y, w, h, corner, cv_rgb(f), cv_rgb(edge), pen); }
+void cv_text(int px, int heavy, uint32_t c, int x, int y, int w, int h, const wchar_t *s, int how) {
+    text(font_px(px, heavy), cv_rgb(c), x, y, w, h, s, -1, (UINT)how | DT_VCENTER | DT_SINGLELINE);
+}
+void cv_show(void) {
+    GdiFlush();
+    EnterCriticalSection(&g_lock);
+    for (size_t i = 0, n = (size_t)OSK_W * OSK_H; i < n; i++) g_px[i] |= 0xff000000u;
+    InterlockedIncrement(&g_version);
+    LeaveCriticalSection(&g_lock);
+    InterlockedExchange(&g_on, 1);
+}
+int cv_key(unsigned *msg, unsigned *key) {
+    int got = 0;
+    EnterCriticalSection(&g_lock);
+    if (g_qn) { *msg = g_q[0].msg; *key = (unsigned)g_q[0].w; memmove(g_q, g_q + 1, (size_t)--g_qn * sizeof g_q[0]); got = 1; }
+    LeaveCriticalSection(&g_lock);
+    return got;
+}
+uint64_t cv_wait(void) {
+    static long long seen; static ULONGLONG present, redraw;
+    Sleep(16);
+    ULONGLONG now = GetTickCount64();
+    long long p = nvn_front_presents();
+    if (p != seen) { seen = p; present = now; }
+    if (now - present > 50 && now - redraw >= 33) { redraw = now; nvn_front_osk_redraw(); seen = nvn_front_presents(); }
+    return nnhid_menu_buttons();
+}
+int cv_mouse(float *x, float *y, int *buttons) {
+    int gfx_mouse(void); int display_mouse(float *x, float *y, int *buttons);
+    if (!gfx_mouse() || !display_mouse(x, y, buttons)) return 0;
+    *x *= OSK_W / 1280.0f; *y *= OSK_H / 720.0f;
+    return 1;
+}
+void cv_dump(const char *bmp) { dump_bmp(bmp); }

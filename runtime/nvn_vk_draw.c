@@ -2052,6 +2052,7 @@ static int pass_begin(void) {
         if (uil > 0 && UIL_NOW(uil)) {
             Tex *c0 = R.ncol ? R.col[0].tex : NULL, *dt = R.depth.tex && !R.depth.tex->dead ? R.depth.tex : NULL;
             { extern Tex *g_probe_tex[64]; extern int g_probe_n; int k = 0; while (k < g_probe_n && g_probe_tex[k] != c0) k++; if (c0 && k == g_probe_n && g_probe_n < 64) g_probe_tex[g_probe_n++] = c0; }      /* TEST: read back at the present */
+            printf("nvn_vk_ui: depth texture %p\n", (void *)dt);
             printf("nvn_vk_ui: pass %d: %d colour, first %dx%d format 0x%x level %d%s%s | depth %dx%d format 0x%x%s | image size of the pass %dx%d | %lld draws so far, %lld dispatches so far\n", np++, R.ncol,
                    c0 ? c0->b.width : 0, c0 ? c0->b.height : 0, c0 ? (int)c0->b.format : 0, c0 ? target_level(&R.col[0]) : 0, c0 && wintex_is(c0) ? " WINDOW TEXTURE" : "", c0 && c0->vk && ((VTex *)c0->vk)->rs ? " (scaled)" : "",
                    dt ? dt->b.width : 0, dt ? dt->b.height : 0, dt ? (int)dt->b.format : 0, dt && dt->vk && ((VTex *)dt->vk)->rs ? " (scaled)" : "", w, h, (long long)R.frame_draws, (long long)R.dispatches);
@@ -2445,6 +2446,9 @@ static int have_targets_live(void);
 /* Track O: a rectangle of the game's pixels (scissor, clear) on the scaled images of the pass: every image pixel the
  * rectangle touches (floor of the first edge, ceiling of the last). */
 static void rs_rect(int *x, int *y, int *w, int *h) {
+    /* a game's "no limit" scissor is 2147483647 pixels wide (Miitopia's depth passes): scaled, it overflowed to an empty one */
+    if (*w > 65536) *w = 65536;
+    if (*h > 65536) *h = 65536;
     int x0 = (int)floorf((float)*x * R.pass_sx), y0 = (int)floorf((float)*y * R.pass_sy);
     int x1 = (int)ceilf((float)(*x + *w) * R.pass_sx - 0.001f), y1 = (int)ceilf((float)(*y + *h) * R.pass_sy - 0.001f);
     *x = x0; *y = y0; *w = x1 > x0 ? x1 - x0 : 0; *h = y1 > y0 ? y1 - y0 : 0;
@@ -3442,6 +3446,7 @@ static int draw_prepare(unsigned prim) {
         static int uil = -2; if (uil == -2) uil = getenv("SSBU_VK_UILOG") ? atoi(getenv("SSBU_VK_UILOG")) : -1;
         Tex *c0 = R.ncol ? R.col[0].tex : NULL;
         if (uil > 0 && UIL_NOW(uil) && (c0 || R.depth.tex))
+            printf("nvn_vk_windraw: depth texture %p state %llx (test %d write %d compare %d) cull %d front %d depth range %g..%g bias %g %g, colour writes %x\n", (void *)R.depth.tex, (unsigned long long)R.ds, (int)(R.ds & 1), (int)(R.ds >> 1 & 1), (int)(R.ds >> 4 & 15), R.poly[0], R.poly[1], R.drange[0], R.drange[1], R.polyoff[0], R.polyoff[1], (unsigned)R.chanmask),
             printf("nvn_vk_windraw: off %d targets %d vp %.0f %.0f %.0f %.0f (%d) sc %d %d %d %d (%d) mask %x blend %x pass %dx%d prim %u\n", R.render_off, R.have_targets, R.viewport[0], R.viewport[1], R.viewport[2], R.viewport[3],
                    R.have_viewport, R.scissor[0], R.scissor[1], R.scissor[2], R.scissor[3], R.have_scissor, (unsigned)R.chanmask, (unsigned)R.blend_on, R.pass_w, R.pass_h, prim);
     }
@@ -3474,6 +3479,13 @@ static int draw_prepare(unsigned prim) {
         Tex *c0 = R.ncol ? R.col[0].tex : NULL;
         if (uil > 0 && UIL_NOW(uil) && (c0 || R.depth.tex)) {
             printf("nvn_vk_windraw: stages 0_id%d 1_id%d (programs #%d #%d)\n", vs->id, fs ? fs->id : 0, R.prog[0]->serial, R.prog[1] ? R.prog[1]->serial : 0);
+            for (int sg = 0; sg < (fs ? 2 : 1); sg++) for (int n = 0; n < 15; n++) {      /* every parameter buffer the stage reads */
+                const Range *b = &R.ubo[sg][n];
+                if (!((sg ? fs : vs)->cbufs >> (n + 3) & 1)) continue;
+                printf("nvn_vk_windraw:   stage %d buffer %d at %llx (%llu bytes):", sg, n, (unsigned long long)b->addr, (unsigned long long)b->size);
+                for (int k = 0; k < 40 && b->addr && (uint64_t)(k * 4 + 4) <= b->size; k++) { float f; memcpy(&f, (const uint8_t *)P(b->addr) + k * 4, 4); printf(" %.9g", f); }
+                printf("\n");
+            }
             const Range *u = &R.ubo[0][0], *vb = &R.vbuf[0];
             printf("nvn_vk_windraw: c3 at %llx (%llu bytes):", (unsigned long long)u->addr, (unsigned long long)u->size);
             for (int k = 8; k < 24 && u->addr && (uint64_t)(k * 4 + 4) <= u->size; k++) { float f; memcpy(&f, (const uint8_t *)P(u->addr) + k * 4, 4); printf(" %g", f); }

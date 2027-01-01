@@ -23,7 +23,8 @@ PLAYABLE, STARTS, EARLY = 'playable', 'starts', 'early'
 
 
 class Game:
-    def __init__(self, id, name, short, title_id, builds, sdk_sizes, romfs, status, note, update='', update_version=0, need_gb=15):
+    def __init__(self, id, name, short, title_id, builds, sdk_sizes, romfs, status, note, update='', update_version=0, need_gb=15,
+                 system_titles=()):
         self.id, self.name, self.short = id, name, short
         self.base_id, self.update_id = title_id, title_id + 0x800       # (an update's id is the game's + 0x800)
         self.builds = builds                  # size of main's code -> version: how a dump's version is told
@@ -32,6 +33,7 @@ class Game:
         self.status, self.note = status, note # note: one plain sentence for the window
         self.update, self.update_version = update, update_version       # the newest update known: its name, and the number in its file name
         self.need_gb = need_gb
+        self.system_titles = system_titles    # data of the console's own system it reads (scripts/system_parts.py gets it)
 
     @property
     def playable(self):
@@ -60,13 +62,14 @@ GAMES = [
          PLAYABLE, 'Playable.', '1.0.4', 262144),
     Game('miitopia', 'Miitopia', 'Miitopia', 0x01003DA010E8A000,
          {0xcaf9e0: '1.0.3'}, {0x588850}, ('cmn',),
-         STARTS, 'Starts and reaches the choice of your Mii. Not playable yet.', '1.0.3', 196608, 10),
+         STARTS, 'Plays from the start, with its Mii maker, to the first world map. Not tried further.', '1.0.3', 196608, 10,
+         system_titles=(0x0100000000000802,)),
     Game('smrpg', 'Super Mario RPG', 'Super Mario RPG', 0x0100BC0018138000,
          {0x2323df8: '1.0.1'}, {0x5dc540}, ('Data',),
          EARLY, 'Early: it can be built, but stops right after the start.', '1.0.1', 65536, 20),
     Game('sm3dw', 'Super Mario 3D World + Bowser\'s Fury', 'Super Mario 3D World', 0x010028600EBDA000,
          {0x9c4a90: '1.2.2'}, {0x582540}, ('ObjectData', 'StageData', 'SystemData'),
-         STARTS, 'Starts and shows its first menu, then stops. Not playable yet.', '1.2.2', 262144, 10),
+         STARTS, 'Shows its title and mode choice, then stops when a level loads. Not playable yet.', '1.2.2', 262144, 10),
 ]
 BY_ID = {g.id: g for g in GAMES}
 

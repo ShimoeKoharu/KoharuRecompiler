@@ -43,12 +43,14 @@ These go after `--env` (one each), and work with every game:
 | `SSBU_SEQ="60:Z 90:Z"` | presses A by itself |
 | `SSBU_SHOT_EVERY=100` | a picture every 100 frames (`SSBU_SHOT_FROM`, `SSBU_SHOT_TO`, `SSBU_SHOT_DIR`) |
 | `SSBU_FRAMEDRAWS=<frame>` | the number of draws in 60 frames from there |
+| `SSBU_CRASH_MEM=1`, `SSBU_CRASH_PEEK="x1:0:8"` | at a crash: the memory every register points to, or what is found along a chain of pointers from one |
+| `SSBU_MIIMAKER="  >>v*!"` | uses the Mii maker by itself (`runtime/miimaker.c`, `test_keys`) |
 | `SSBU_VK_UILOG=<frame>` | every pass, draw and copy of that frame, with its textures |
 
 ## How far the others are
 
 | Game | State |
 |---|---|
-| Miitopia | 60 frames a second up to "Choose a Mii to represent you". The next step opens the console's Mii editor and needs its Mii parts (system title `0100000000000802`), which are not part of the game. |
-| Super Mario 3D World + Bowser's Fury | Shows its first menu. Loading a game stops: a model's shape number is outside its list. |
-| Super Mario RPG | Unity (IL2CPP). Starts its own code and stops at the first of about 340 missing functions; its films also need a player of their own (`subsdk0`). |
+| Miitopia | 60 frames a second from the start through the Mii maker and the intro to the first world map. The console's Mii editor is replaced by our own (`runtime/miimaker.c`, heads drawn by `runtime/miirender.c`), which needs the Mii parts of the system (title `0100000000000802`); `scripts/system_parts.py` takes them from your own files. |
+| Super Mario 3D World + Bowser's Fury | Shows its title and the choice of mode. Loading a level stops every time in `f_7100876230`: the model "UkiboFloat" (a Goomba's swim ring, one shape) is added to the material groups of the Goomba itself, whose shape number 3 is outside its list. Some starts stay black from the first picture and never open the save. |
+| Super Mario RPG | Unity (IL2CPP). Starts its own code and stops before the first picture, at the setup of its RAM disk (`nn::fs::MountRamDisk`, `fseek`, `ftell`); about 340 functions are missing in all, and its films need a player of their own (`subsdk0`). |

@@ -82,6 +82,7 @@ if [ -n "$BASE" ]; then
         "$PY" "$REPO/tools/extract/dump_folder.py" "$BASE" ${UPDATE:+"$UPDATE"} "$DUMP"
     fi
 fi
+"$PY" "$REPO/scripts/system_parts.py" --game "$GAME" --build "$BUILD" ${BASE:+"$BASE"} ${UPDATE:+"$UPDATE"}   # (the console's Mii parts, for a game that needs them)
 "$PY" "$REPO/scripts/setup.py" --target linux --game "$GAME" --dump "$DUMP" ${JOBS[@]+"${JOBS[@]}"}
 if [ "$GAME" != tomodachi ]; then MENU=0      # (a menu entry only for a game that can be played)
 elif [ "$MENU" = 1 ]; then "$REPO/scripts/linux/install_desktop.sh"; else "$REPO/scripts/linux/install_desktop.sh" --folder-only; fi

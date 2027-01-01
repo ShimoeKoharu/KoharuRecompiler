@@ -436,6 +436,24 @@ static void dump_guest_registers(void) {
     for (int i = 0; i < 31; i++)
         printf("  x%-2d %016llx%s", i, (unsigned long long)c->x[i], i % 3 == 2 ? "\n" : "");
     printf("  sp  %016llx\n", (unsigned long long)c->x[31]);
+    {   /* (diagnosis) SSBU_CRASH_PEEK="x1:0:8 x31:8:96 ...": from a register along the pointers at those offsets; 128 bytes of what is there, as words and text */
+        int cxxrt_readable(uint64_t p, size_t n);
+        for (const char *e = getenv("SSBU_CRASH_PEEK"); e && *e;) {
+            char *q = (char *)e;
+            int reg = *e == 'x' ? (int)strtol(e + 1, &q, 10) : -1, ok = reg >= 0 && reg < 32;
+            uint64_t p = ok ? c->x[reg] : 0;
+            while (*q == ':') { uint64_t o = strtoull(q + 1, &q, 0); if (ok && cxxrt_readable(p + o, 8)) p = rd64(p + o); else ok = 0; }
+            printf("peek %.*s = %llx:", (int)(q - e), e, (unsigned long long)p);
+            if (ok && cxxrt_readable(p, 128)) {
+                for (int k = 0; k < 16; k++) printf(" %016llx", (unsigned long long)rd64(p + 8ull * k));
+                printf("  |");
+                for (int k = 0; k < 128; k++) { uint8_t b = rd8(p + (uint64_t)k); putchar(b >= 0x20 && b < 0x7f ? b : '.'); }
+            }
+            printf("|\n");
+            e = q; while (*e && *e != ' ') e++;
+            while (*e == ' ') e++;
+        }
+    }
     if (getenv("SSBU_CRASH_MEM")) {                   /* (diagnosis) 64 bytes at each register that points into memory; off by default: game data (names) */
         int cxxrt_readable(uint64_t p, size_t n);     /* nncxxrt.c */
         for (int i = 0; i < 32; i++) {
@@ -444,6 +462,13 @@ static void dump_guest_registers(void) {
             printf("  [x%d] %llx:", i, (unsigned long long)p);
             for (int k = 0; k < 8; k++) printf(" %016llx", (unsigned long long)rd64(p + 8ull * k));
             printf("\n");
+            for (int k = 0; k < 8; k++) {             /* the texts those words point to */
+                uint64_t t = rd64(p + 8ull * k);
+                int n = 0;
+                if (t < 0x10000 || !cxxrt_readable(t, 64)) continue;
+                while (n < 60 && rd8(t + (uint64_t)n) >= 0x20 && rd8(t + (uint64_t)n) < 0x7f) n++;
+                if (n > 2 && !rd8(t + (uint64_t)n)) printf("       +%d \"%s\"\n", k * 8, (const char *)(uintptr_t)t);
+            }
         }
     }
 }

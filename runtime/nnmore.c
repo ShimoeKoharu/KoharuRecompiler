@@ -51,20 +51,29 @@ static void audio_device_list(Ctx *c) {                  /* (AudioDeviceName *ou
     RET(1);
 }
 
-/* ---- nn::mii: the console's Mii maker is an applet */
-static void mii_edit_cancelled(Ctx *c) { printf("nn::mii: the Mii editor is not available; answered as closed by the player\n"); RET(RESULT_MII_CANCELLED); }
-/* CreateMii(CharInfo *out): the player would draw a Mii in the console's editor. The games go back to where they asked when it
- * is closed, so Miitopia gets a random Mii, as the editor's own "random" button makes. Only when the console's Mii parts are
- * there (../sysdata/0100000000000802, nnfs.c): without them it cannot build the Mii's head and stops, so it is "closed" then. */
-static void mii_create(Ctx *c) {
+/* ---- nn::mii: the console's Mii maker is an applet; ours is miimaker.c. Both need the console's Mii parts
+ * (../sysdata/0100000000000802): without them the game could not build the Mii's head either, so it is "closed" then. */
+int miimaker_run(Ctx *c, uint8_t *charinfo, int is_new);
+static int mii_random(Ctx *c, uint64_t out) {
     uint32_t any[4] = {3, 2, 3, 0};                      /* RandomDesc: age, gender, race; "all" of each */
     ImportFn build = import_lookup("_ZN2nn3mii8Database11BuildRandomEPNS0_8CharInfoERKNS0_10RandomDescE");
     if (!build) build = extra_import_lookup("_ZN2nn3mii8Database11BuildRandomEPNS0_8CharInfoERKNS0_10RandomDescE");   /* (a game that does not import it) */
-    if (!build || GetFileAttributesA("..\\sysdata\\0100000000000802") == INVALID_FILE_ATTRIBUTES) { mii_edit_cancelled(c); return; }
-    A1 = A0; A2 = (uint64_t)(uintptr_t)any; build(c);
-    printf("nn::mii: the Mii editor is not available; the game gets a random Mii\n");
-    RET(0);
+    if (!build) return 0;
+    A1 = out; A2 = (uint64_t)(uintptr_t)any; build(c);
+    return 1;
 }
+int mii_make_random(Ctx *c, uint8_t *charinfo) { return mii_random(c, (uint64_t)(uintptr_t)charinfo); }      /* miimaker.c */
+static void mii_edit_from(Ctx *c, const void *from) {    /* (CharInfo *out, ...) -> Result */
+    uint64_t out = A0;
+    uint8_t m[0x58];
+    int ok = 1;
+    if (from) memcpy(m, from, sizeof m); else ok = mii_random(c, (uint64_t)(uintptr_t)m);
+    if (ok) ok = miimaker_run(c, m, !from);
+    if (ok) memcpy((void *)(uintptr_t)out, m, sizeof m);
+    RET(ok ? 0 : RESULT_MII_CANCELLED);
+}
+static void mii_create(Ctx *c) { mii_edit_from(c, NULL); }                                  /* CreateMii(CharInfo *out) */
+static void mii_edit(Ctx *c) { mii_edit_from(c, (const void *)(uintptr_t)A1); }             /* EditMii / DuplicateMii(CharInfo *out, const CharInfo &) */
 static void mii_not_found(Ctx *c) { RET(RESULT_UNAVAILABLE); }
 
 /* ---- nn::socket byte order */
@@ -74,7 +83,7 @@ static const ImportDef more_imports[] = {
     {"_ZN2nn2oe27GetPerformanceConfigurationENS0_15PerformanceModeE", oe_performance_configuration},
     {"_ZN2nn3mem19NumberLineAllocator17SetAllocationModeENS1_14AllocationModeE", keep},
     {"_ZN2nn5swkbd9SetOkTextEPNS0_14KeyboardConfigEPKDs", keep}, {"_ZN2nn5swkbd14InlineKeyboardD1Ev", keep},
-    {"_ZN2nn3mii12DuplicateMiiEPNS0_8CharInfoERKS1_", mii_edit_cancelled},
+    {"_ZN2nn3mii12DuplicateMiiEPNS0_8CharInfoERKS1_", mii_edit},
     {"_ZN2nn2oe24SetAlbumImageOrientationENS_5album16ImageOrientationE", keep},
     {"_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iPKNS_6ResultES3_z", diag_abort_result},
     {"_ZN2nn4diag6detail11NotNullImplEm", not_null},
@@ -98,7 +107,7 @@ static const ImportDef more_imports[] = {
     {"_ZN2nn5prepo12AddSessionIdEPNS0_10PlayReportEPKc", ret0},
     {"_ZN2nn5album14SaveScreenshotEPKvmNS0_9ImageSizeENS0_16ImageOrientationENS0_17AlbumReportOptionE", unavailable},
     {"_ZN2nn5album14ShowAlbumFilesEv", keep},
-    {"_ZN2nn3mii7EditMiiEPNS0_8CharInfoERKS1_", mii_edit_cancelled},
+    {"_ZN2nn3mii7EditMiiEPNS0_8CharInfoERKS1_", mii_edit},
     {"_ZN2nn3mii9CreateMiiEPNS0_8CharInfoE", mii_create},
     {"_ZN2nn3mii9AppendMiiERKNS0_8DatabaseERKNS0_8CharInfoE", mii_not_found},
     {"_ZNK2nn3mii8Database14IsFullDatabaseEv", ret0},

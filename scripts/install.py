@@ -519,6 +519,14 @@ def ensure_fonts(cx, dump):
                'Restore runtime\\fonts_open (scripts/update.py, or tools/extract/open_fonts.py), or give your firmware folder (--firmware).')
 
 
+def system_parts(cx):
+    """The console's Mii parts, for a game that asks for them (never a stop: it says what is missing)."""
+    import find_inputs
+    if find_inputs.GAME.system_titles:
+        stream([sys.executable, os.path.join(HERE, 'system_parts.py'), '--game', find_inputs.GAME.id, '--build', BUILD]
+               + [p for p in (cx.a.base, cx.a.update, cx.a.firmware, cx.base, cx.firmware) if p], prefix='   ')
+
+
 def made_from_key(base, update):
     """The game files a dump comes from: names and sizes (no paths: the same files moved elsewhere still match)."""
     def one(p):
@@ -545,6 +553,7 @@ def step_dump(cx):
             return 'dry', 'would use the dump %s%s' % (cx.dump, '' if fonts else (' and add the system fonts from the firmware' if cx.firmware
                                                                        else ' with the open-source fonts of runtime\\fonts_open'))
         cx.setup_args += ensure_fonts(cx, cx.dump)
+        system_parts(cx)
         return 'skip', 'using the dump %s' % cx.dump
     if not cx.base:
         return 'dry', 'would stop: no base game'
@@ -593,6 +602,7 @@ def step_dump(cx):
         shutil.rmtree(env['SSBU_TMP'], ignore_errors=True)
     cx.dump = out
     cx.setup_args += ensure_fonts(cx, out)
+    system_parts(cx)
     return 'done', '%s made' % out
 
 

@@ -20,8 +20,8 @@ is a normal program, with no emulator underneath. It adds upscaling, frame gener
 | Game | State |
 |---|---|
 | **Tomodachi Life: Living the Dream** | Playable. The rest of this page is about it |
-| **Miitopia** | Can be built. Starts and reaches the choice of your Mii; not playable yet |
-| **Super Mario 3D World + Bowser's Fury** | Can be built. Starts and shows its first menu, then stops; not playable yet |
+| **Miitopia** | Plays from the start, with its own Mii maker, to the first world map; nobody has tried it further. The Mii maker needs the Mii parts of your console: setup takes them from a cartridge image (`.xci`) of any game or from a dump of your console's firmware, when it finds one |
+| **Super Mario 3D World + Bowser's Fury** | Can be built. Shows its title and the choice of mode, then stops when a level loads (some starts stay black); not playable yet |
 | **Super Mario RPG** | Can be built. Stops right after the start |
 
 More can be added: [docs/NEW_GAME.md](docs/NEW_GAME.md).

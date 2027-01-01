@@ -1642,3 +1642,5 @@ __stdio_close
 __stdio_read
 __stdio_write
 __stdio_seek
+vfprintf
+lift vfprintf

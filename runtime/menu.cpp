@@ -237,7 +237,7 @@ static bool SDLCALL menu_sdl_watch(void *user, SDL_Event *e) {
             if (down && vk == VK_BACK) osk_key(WM_CHAR, 8);
             else if (down && vk == VK_RETURN) osk_key(WM_CHAR, 13);
             else if (down && vk == VK_ESCAPE) osk_key(WM_CHAR, 27);
-            else if (down && (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_HOME || vk == VK_END || vk == VK_DELETE)) osk_key(WM_KEYDOWN, (WPARAM)vk);
+            else if (down && (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_HOME || vk == VK_END || vk == VK_DELETE || vk == VK_UP || vk == VK_DOWN || vk == VK_TAB)) osk_key(WM_KEYDOWN, (WPARAM)vk);
             return true;
         }
         if (!g_open) return true;
