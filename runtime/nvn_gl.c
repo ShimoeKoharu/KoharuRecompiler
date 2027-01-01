@@ -4045,7 +4045,7 @@ static const char *const k_op_name[OP_COUNT] = {
     "UpdateUniformBuffer", "ClearBuffer", "CallCommands", "SetCopyRowStride", "CopyTextureToBuffer", "DispatchCompute", "BindImage", "SetCopyImageStride", "SetDepthBounds", "SetConservativeRasterEnable", "SetConservativeRasterDilate",
     "SetSubpixelPrecisionBias", "SetViewportSwizzles", "SetTessellationLevels", "Barrier", "Discard", "ClearTexture", "DownsampleTextureView", "DrawIndirect",
     "DispatchComputeIndirect", "SetRenderEnable", "ResetCounter", "ReportCounter", "ReportValue", "FenceSync", "WaitSync", "SignalEvent", "WaitEvent",
-    "BindCoverageModulationTable", "DebugGroup", "DrawTexture", "BindDeferred"};
+    "BindCoverageModulationTable", "DebugGroup", "DrawTexture", "BindDeferred", "BindSeparateTexture", "BindSeparateSampler"};
 
 typedef struct { uint8_t *data; size_t len; uint32_t gen, model_cmd, model_ctrl, dispatches; int finalized, r_n, inv_k; uint64_t inv_off, inv_size; LONG64 created, used, inval; uint64_t r_pool[4], r_lo[4], r_hi[4]; } List;   /* r_*: the game's command memory the list occupies; inval: frame + 1 at which the game gave that memory out again */
 static LONG64 g_list_bytes;
@@ -7516,8 +7516,8 @@ static int prescan_list(uint64_t handle, int depth, TexPool **tp, int *n) {
         int count = 0;
         if (m->size < sizeof(Cmd)) break;
         if (m->op == OP_TEXPOOL) { *tp = P(m->a[0]); any = 1; }
-        else if (m->op == OP_TEXTURES) { count = (int)m->a[2]; hs = blob; any = 1; }
-        else if (m->op == OP_DEFERRED && m->a[5] == OP_TEXTURES && m->a[3]) { count = (int)m->a[2]; hs = P(m->a[3]); any = 1; }
+        else if (m->op == OP_TEXTURES || m->op == OP_SEPTEX) { count = (int)m->a[2]; hs = blob; any = 1; }
+        else if (m->op == OP_DEFERRED && (m->a[5] == OP_TEXTURES || m->a[5] == OP_SEPTEX) && m->a[3]) { count = (int)m->a[2]; hs = P(m->a[3]); any = 1; }
         else if (m->op == OP_CALL) {
             if (depth < 8) for (int i = 0; i < (int)m->a[0]; i++) { uint64_t h; memcpy(&h, blob + i * 8, 8); any |= prescan_list(h, depth + 1, tp, n); }
             else any = 1;
@@ -8691,7 +8691,7 @@ static void prog_set_shaders_(Ctx *c) {
             prog_add_stage(p, P(control + rd32(control + 0x14)), (int)rd32(control + 0x18), p->serial);
             if (data && rd32(data) == 0x12345678u) {                  /* the machine code is there as well */
                 int s2 = stage_of_type[(rd32(data + 0x30) >> 10) & 15], len2 = (int)rd32(control + 0x6f8);
-                if (s2 >= 0 && s2 < 2 && p->st[s2].state == 1 && len2 > 0 && len2 < (4 << 20)) { p->st[s2].code = P(data + 0x30); p->st[s2].code_len = len2; p->st[s2].glsl_state = 0; memcpy(p->st[s2].ctl, P(control + 0x6f0), 32); stage_keep_cdata(&p->st[s2], p->st[s2].code - 0x30); }
+                if (s2 >= 0 && s2 < 2 && p->st[s2].state == 1 && len2 > 0 && len2 < (4 << 20)) { p->st[s2].code = P(data + 0x30); p->st[s2].code_len = len2; p->st[s2].glsl_state = 0; p->st[s2].sep_n = 0; memcpy(p->st[s2].ctl, P(control + 0x6f0), 32); stage_keep_cdata(&p->st[s2], p->st[s2].code - 0x30); }
             }
             /* V1 M3: a compute program with assembly text (the five built into the exe) also carries its machine code; the
              * Vulkan back end runs that (no NV assembly there), OpenGL only with SSBU_COMPUTE_MC=1 (translator check). */
@@ -8702,7 +8702,7 @@ static void prog_set_shaders_(Ctx *c) {
                              rd32(data), rd32(data + 4), rd32(data + 8), rd32(data + 12), rd32(control + 0x748), rd32(control + 0x74c), rd32(control + 0x750));
                 for (int k = 0; k < 3; k++) p->st[5].local[k] = rd32(control + 0x748 + (uint64_t)k * 4);
                 p->st[5].smem_bytes = rd32(control + 0x754); p->st[5].lmem_bytes = rd32(control + 0x758);
-                if (len > 0 && len < (4 << 20)) { p->st[5].code = P(data + compute_code_off(rd32(data), rd32(control + 0x708))); p->st[5].code_len = len; p->st[5].glsl_state = 0; memcpy(p->st[5].ctl, P(control + 0x6f0), 32); stage_keep_cdata(&p->st[5], P(data)); }
+                if (len > 0 && len < (4 << 20)) { p->st[5].code = P(data + compute_code_off(rd32(data), rd32(control + 0x708))); p->st[5].code_len = len; p->st[5].glsl_state = 0; p->st[5].sep_n = 0; memcpy(p->st[5].ctl, P(control + 0x6f0), 32); stage_keep_cdata(&p->st[5], P(data)); }
             }
             continue;
         }
@@ -8726,13 +8726,13 @@ static void prog_set_shaders_(Ctx *c) {
             }
             for (int k = 0; k < 3; k++) p->st[5].local[k] = rd32(control + 0x748 + (uint64_t)k * 4);      /* work group size */
             p->st[5].smem_bytes = rd32(control + 0x754); p->st[5].lmem_bytes = rd32(control + 0x758);
-            if (len > 0 && len < (4 << 20)) { p->st[5].code = P(data + compute_code_off(rd32(data), rd32(control + 0x708))); p->st[5].code_len = len; p->st[5].state = 4; p->st[5].dumped = 0; p->st[5].glsl_state = 0; memcpy(p->st[5].ctl, P(control + 0x6f0), 32); stage_keep_cdata(&p->st[5], P(data)); }
+            if (len > 0 && len < (4 << 20)) { p->st[5].code = P(data + compute_code_off(rd32(data), rd32(control + 0x708))); p->st[5].code_len = len; p->st[5].state = 4; p->st[5].dumped = 0; p->st[5].glsl_state = 0; p->st[5].sep_n = 0; memcpy(p->st[5].ctl, P(control + 0x6f0), 32); stage_keep_cdata(&p->st[5], P(data)); }
             continue;
         }
         if (!data || rd32(data) != 0x12345678u) { logf_limited(&nlog2, 10, "nvn_gl: program #%d shader %d: no text and no recognisable code section\n", p->serial, i); continue; }
         int s = stage_of_type[(rd32(data + 0x30) >> 10) & 15], len = (int)rd32(control + 0x6f8);
         if (s < 0 || len <= 0 || len > (4 << 20)) { logf_limited(&nlog2, 10, "nvn_gl: program #%d shader %d: unexpected program header %08x, code size %d\n", p->serial, i, rd32(data + 0x30), len); continue; }
-        p->st[s].code = P(data + 0x30); p->st[s].code_len = len; p->st[s].state = 4; p->st[s].dumped = 0; p->st[s].glsl_state = 0; memcpy(p->st[s].ctl, P(control + 0x6f0), 32); stage_keep_cdata(&p->st[s], p->st[s].code - 0x30);
+        p->st[s].code = P(data + 0x30); p->st[s].code_len = len; p->st[s].state = 4; p->st[s].dumped = 0; p->st[s].glsl_state = 0; p->st[s].sep_n = 0; memcpy(p->st[s].ctl, P(control + 0x6f0), 32); stage_keep_cdata(&p->st[s], p->st[s].code - 0x30);
     }
     if (g_rb == &rb_vk) { LONG64 tb = pf_now(); nvn_vk_program_set(p); nvn_setsh_part[4] += pf_now() - tb; RET(1); return; }       /* V1 M4: the stages go to the Vulkan workers at once (nvn_vk_m4.c) */
     if (gputime_ms()) for (int s = 0; s < 2; s++) {      /* TOMO_GPUTIME: where a stage's constant data (jump tables) lies in the shader data */
@@ -8980,23 +8980,39 @@ static void tex_sparse_layout(Ctx *c) { uint64_t out = A1; uint32_t v[4] = {0, 0
 /* nvnTextureWriteTexels stores into the texture's memory on the console, and the game reads it from there: it paints a face
  * paint's canvas on the CPU and saves it from that memory, which stayed empty (or the old paint) here, so a paint could not
  * be edited again (issue #36). Memory the CPU reads only (Tex.cpu_read); the texels still go to the GPU as before. */
-static void tex_write_memory(Tex *t, const WriteJob *j) {
+static int tex_store(Tex *t, const WriteJob *j) {
     TexLayout L;
-    if (!t->cpu_read || !t->mem || t->b.packaged || t->b.samples > 1 || (t->b.flags & 0x10) || t->b.target == 2) return;
+    if (!t->mem || t->b.packaged || t->b.samples > 1 || (t->b.flags & 0x10) || t->b.target == 2) return 0;
     tex_lay(&t->b, &L);
     const int *r = j->region;
     int level = j->has_view && (j->view.set & 0x81) == 0x81 ? j->view.lvl0 : 0, layer = j->has_view && (j->view.set & 0x82) == 0x82 ? j->view.lay0 : 0;
     if (t->b.target == 4 || t->b.target == 9 || t->b.target == 8) layer += r[2];
-    if (level < 0 || level >= L.levels || layer < 0 || layer >= L.layers || r[0] < 0 || r[1] < 0) return;
+    if (level < 0 || level >= L.levels || layer < 0 || layer >= L.layers || r[0] < 0 || r[1] < 0) return 0;
     int bx = r[0] / L.bw, by = r[1] / L.bh, bw = (r[3] + L.bw - 1) / L.bw, bh = (r[4] + L.bh - 1) / L.bh, row = bw * L.bpb;
-    if (bx + bw > L.lvl_wb[level] || by + bh > L.lvl_hb[level]) return;
+    if (bx + bw > L.lvl_wb[level] || by + bh > L.lvl_hb[level]) return 0;
+    int ok = 0;
     uint8_t *dst = (uint8_t *)(uintptr_t)tex_level_ptr(&L, t->mem, level, layer), *lin = malloc(L.lvl_linear_size[level]);
     if (lin && !(t->limit && dst + L.lvl_size[level] > t->limit)) {
         if (bw < L.lvl_wb[level] || bh < L.lvl_hb[level]) tex_deswizzle_level(&L, level, dst, lin);
         for (int y = 0; y < bh; y++) memcpy(lin + (size_t)(by + y) * L.lvl_wb[level] * L.bpb + (size_t)bx * L.bpb, (const uint8_t *)j->data + (size_t)y * (j->row_stride ? j->row_stride : row), (size_t)row);
         tex_swizzle_level(&L, level, lin, dst);
+        ok = 1;
     }
     free(lin);
+    return ok;
+}
+static void tex_write_memory(Tex *t, const WriteJob *j) { if (t->cpu_read) tex_store(t, j); }
+/* For the back end: a copy into a texture whose image is not made of the game's own texels (ASTC decoded here, 3 components).
+ * The texels go into the texture's memory, as on the console, and the image is made from it again. 0: could not be done. */
+int nvn_front_tex_store(Tex *t, const View *v, const int *region, const void *data, int64_t row_stride) {
+    WriteJob j;
+    memset(&j, 0, sizeof j);
+    j.tex = t; j.data = data; j.row_stride = row_stride;
+    if (v) { j.view = *v; j.has_view = 1; }
+    memcpy(j.region, region, sizeof j.region);
+    if (region[5] > 1 || !tex_store(t, &j)) return 0;
+    t->dirty = 1;
+    return 1;
 }
 static void tex_write_texels(Ctx *c) {                 /* (texture, view, region, data) [, rowStride, imageStride] */
     Tex *t = hobj(A0, K_TEX);
@@ -9009,6 +9025,20 @@ static void tex_write_texels(Ctx *c) {                 /* (texture, view, region
     if (strstr(hostfn_current_name(), "Strided")) j.row_stride = (int64_t)A4;
     tex_write_memory(t, &j);
     gl_run(g_rb->write_texels, &j);
+}
+/* A whole picture of w x h RGBA pixels into level 0 of a texture (nnmovie_mf.c: the film decoder's "native texture" output). */
+int nvn_texture_put_rgba(uint64_t texture, int w, int h, const void *rgba) {
+    Tex *t = texture ? hobj(texture, K_TEX) : NULL;
+    static int nlog;
+    if (nlog++ < 2) printf("nvn: film picture of %dx%d for texture %llx: %dx%d format 0x%x target %d\n", w, h, (unsigned long long)texture, t ? t->b.width : 0, t ? t->b.height : 0, t ? t->b.format : 0, t ? t->b.target : 0);
+    if (!t) return 0;
+    WriteJob j;
+    memset(&j, 0, sizeof j);
+    j.tex = t; j.data = rgba; j.row_stride = (int64_t)w * 4;
+    j.region[3] = w < t->b.width ? w : t->b.width; j.region[4] = h < t->b.height ? h : t->b.height; j.region[5] = 1;
+    tex_write_memory(t, &j);
+    gl_run(g_rb->write_texels, &j);
+    return 1;
 }
 static void tex_flush_texels(Ctx *c) { Tex *t = hobj(A0, K_TEX); if (t) t->dirty = 1; }
 
@@ -9165,6 +9195,14 @@ static void cmd_ubos(Ctx *c) { rec_ranges(c, OP_UBO, 0); }
 static void cmd_ssbo(Ctx *c) { rec_ranges(c, OP_SSBO, 1); }
 static void cmd_ssbos(Ctx *c) { rec_ranges(c, OP_SSBO, 0); }
 static void cmd_texture(Ctx *c) { uint64_t h = A3; Cmd *m = rec(c, OP_TEXTURES, 8); m->a[2] = 1; memcpy(BLOB(m), &h, 8); }   /* (cmdbuf, stage, index, handle) */
+/* separate textures and samplers (Unity): (cmdbuf, stage, index, handle), (cmdbuf, stage, first, count, handles), (..., address) */
+static void cmd_septex(Ctx *c) { uint64_t h = A3; Cmd *m = rec(c, OP_SEPTEX, 8); m->a[2] = 1; memcpy(BLOB(m), &h, 8); }
+static void cmd_sepsmp(Ctx *c) { uint64_t h = A3; Cmd *m = rec(c, OP_SEPSMP, 8); m->a[2] = 1; memcpy(BLOB(m), &h, 8); }
+static void rec_sep(Ctx *c, uint32_t op) { int n = (int)A3; uint64_t src = A4; Cmd *m = rec(c, op, (size_t)n * 8); if (src) memcpy(BLOB(m), P(src), (size_t)n * 8); else memset(BLOB(m), 0, (size_t)n * 8); }
+static void cmd_septexs(Ctx *c) { rec_sep(c, OP_SEPTEX); }
+static void cmd_sepsmps(Ctx *c) { rec_sep(c, OP_SEPSMP); }
+static void cmd_septexs_deferred(Ctx *c) { rec_deferred(c, OP_SEPTEX, 8); }
+static void cmd_sepsmps_deferred(Ctx *c) { rec_deferred(c, OP_SEPSMP, 8); }
 static void cmd_textures(Ctx *c) {                      /* (cmdbuf, stage, first, count, handles) */
     int n = (int)A3;
     uint64_t src = A4;
@@ -10816,6 +10854,8 @@ static const struct { const char *name; ImportFn fn; } k_nvn[] = {
     {"nvnCommandBufferMultiDrawElementsIndirectCount", cmd_multi_draw_elements_indirect}, {"nvnCommandBufferDispatchComputeIndirect", cmd_dispatch_indirect},
     {"nvnCommandBufferSetRenderEnable", cmd_render_enable}, {"nvnCommandBufferSetRenderEnableConditional", cmd_render_enable_cond}, {"nvnCommandBufferResetCounter", cmd_reset_counter},
     {"nvnCommandBufferBindUniformBuffersDeferred", cmd_ubos_deferred}, {"nvnCommandBufferBindStorageBuffersDeferred", cmd_ssbos_deferred},
+    {"nvnCommandBufferBindSeparateTexture", cmd_septex}, {"nvnCommandBufferBindSeparateSampler", cmd_sepsmp}, {"nvnCommandBufferBindSeparateTextures", cmd_septexs},
+    {"nvnCommandBufferBindSeparateSamplers", cmd_sepsmps}, {"nvnCommandBufferBindSeparateTexturesDeferred", cmd_septexs_deferred}, {"nvnCommandBufferBindSeparateSamplersDeferred", cmd_sepsmps_deferred},
     {"nvnCommandBufferBindTexturesDeferred", cmd_textures_deferred}, {"nvnCommandBufferBindImagesDeferred", cmd_images_deferred},
     {"nvnCommandBufferReportCounter", cmd_report_counter}, {"nvnCommandBufferReportValue", cmd_report_value}, {"nvnCommandBufferFenceSync", cmd_fence_sync},
     {"nvnCommandBufferWaitSync", cmd_wait_sync}, {"nvnCommandBufferSignalEvent", cmd_signal_event}, {"nvnCommandBufferWaitEvent", cmd_wait_event},

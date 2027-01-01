@@ -487,6 +487,21 @@ static int frame(Ctx *c, uint64_t exc, Regs *cur, EhPad *pad, uint64_t *cfa, con
     return 1;
 }
 
+/* A C# exception of a Unity game: its class and message, both from the object the C++ wrapper points at
+ * (Il2CppObject: class, whose name is at +16; Il2CppException: message at +24; Il2CppString: length at +16, UTF-16 from +20). */
+static void print_unity_exception(uint64_t exc) {
+    uint64_t ex, k, n, m;
+    if (!cxxrt_readable(exc, 8) || !cxxrt_readable(ex = rd64(exc), 32) || !cxxrt_readable(k = rd64(ex), 32) || !cxxrt_readable(n = rd64(k + 16), 4)) return;
+    printf("  C# %.100s", (const char *)(uintptr_t)n);
+    if ((m = rd64(ex + 24)) && cxxrt_readable(m, 24)) {
+        int len = (int)rd32(m + 16);
+        printf(": ");
+        if (len > 300) len = 300;
+        for (int i = 0; i < len && cxxrt_readable(m + 20 + 2 * (uint64_t)i, 2); i++) { int ch = rd16(m + 20 + 2 * (uint64_t)i); putchar(ch < 128 ? ch : '?'); }
+    }
+    printf("\n");
+}
+
 static void eh_raise(Ctx *c, int reason) {
     uint64_t exc = eh_in_flight(c);
     Regs cur;
@@ -539,6 +554,7 @@ static void eh_raise(Ctx *c, int reason) {
         if (g_log || seq <= 3)
             printf("unwind: throw #%ld of %s at 0x%llx: handler in %s f_%llx (landing pad %llx), %d frames up\n", (long)seq, eh_type_name(exc),
                    (unsigned long long)c->x[30] - 4, owner, (unsigned long long)pad.function.start, (unsigned long long)pad.landing_pad, depth);
+        if ((g_log || seq <= 40) && strstr(eh_type_name(exc), "Il2CppExceptionWrapper")) print_unity_exception(exc);
     }
     /* phase 2 (and every _Unwind_Resume): the nearest pad from here */
     regs_from(c, &cur);

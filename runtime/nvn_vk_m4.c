@@ -26,7 +26,7 @@ typedef struct VStage {
     VkPipeline lib, lib2; volatile LONG lib_state, lib2_state;      /* session 9 (SSBU_VK_GPL=2): the stage's pipeline library; lib2: a vertex stage with the empty fragment shader state */
     uint32_t bx_hint[8];                           /* TEX.B: where its handles are loaded from (MxOut.bx_hint; nvn_vk_draw.c bx_scan) */
 } VStage;
-#define MX_VK_VERSION 12u                        /* part of every hash: change it when mx_translate's Vulkan text or these records change */
+#define MX_VK_VERSION 13u                       /* part of every hash: change it when mx_translate's Vulkan text or these records change */
 typedef struct { uint32_t magic; int32_t stage, code_len; uint32_t key[4], fo; uint64_t spv, hb; uint32_t cbufs, ssbos, ssbo_w, images, dep, tex_units, in_attr, out_attr; int32_t uses_alpha, nsmp; VSmp smp[64];  uint32_t bx_hint[8];} StageRec;
 typedef struct { uint32_t magic, key[4], fo, dep, tex; uint64_t vh; } VarRec;      /* ..\cache\vk\stage\<stage>_<hb>.var: the variants of one code */
 #define STAGEREC_MAGIC (0x52545356u + MX_VK_VERSION)
@@ -134,21 +134,46 @@ static uint64_t ssrc_hb(const SSrc *o) {
     if (o->stage == 1 && RS_ON) h = fnv(h, "rs1", 3);      /* track O: the fragment stages of a run with an internal resolution scale are another translation (MxIn.screen_scale); at 1.0 the hash is the one it always was */
     return fnv(h, &ver, 4);
 }
+#include "spz.h"
+static void spv_file(char path[300], uint64_t h) { snprintf(path, 300, "%s/spv/%016llx.spz", vkc_dir(), (unsigned long long)h); }
+/* The cache is found by the game's code and MX_VK_VERSION: what another version made is never read again, so it goes. */
+static void vkc_clean(const char *sub, const char *pattern) {
+    char pat[400], path[700]; WIN32_FIND_DATAA fd;
+    snprintf(pat, sizeof pat, "%s/%s%s", vkc_dir(), sub, pattern);
+    HANDLE f = FindFirstFileA(pat, &fd);
+    if (f == INVALID_HANDLE_VALUE) return;
+    do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) { snprintf(path, sizeof path, "%s/%s%s", vkc_dir(), sub, fd.cFileName); DeleteFileA(path); } } while (FindNextFileA(f, &fd));
+    FindClose(f);
+}
+static void vkc_open(void) {
+    unsigned have = 0; FILE *fp = fopen(vkc_file("version.txt"), "r");
+    if (fp) { if (fscanf(fp, "%u", &have) != 1) have = 0; fclose(fp); }
+    CreateDirectoryA(vkc_dir(), NULL);
+    if (have != MX_VK_VERSION) {
+        static const char *const what[][2] = {{"spv/", "*.spv"}, {"spv/", "*.spz"}, {"stage/", "*.st"}, {"stage/", "*.var"}, {"", "prepared_v*"}, {"", "pipes*.bin"}, {"", "pipelines_*.bin"}, {"", "pipelines_*.tmp"}};
+        for (size_t i = 0; i < sizeof what / sizeof what[0]; i++) vkc_clean(what[i][0], what[i][1]);
+        if ((fp = fopen(vkc_file("version.txt"), "w")) != NULL) { fprintf(fp, "%u\n", MX_VK_VERSION); fclose(fp); }
+        printf("nvn_vk: the shader cache is for version %u: made anew\n", MX_VK_VERSION);
+    }
+    CreateDirectoryA(vkc_file("spv"), NULL); CreateDirectoryA(vkc_file("stage"), NULL);
+}
 static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; NULL when the file is not there */
-    char path[128];
+    char path[300];
     VkShaderModule mod = NULL;
-    snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
+    spv_file(path, h);
     LONG64 pt = g_pw_profile ? tk() : 0;           /* PR #33: SSBU_VK_PREWARM_PROFILE=1, history workers only */
     FILE *fp = fopen(path, "rb");
     if (!fp) { if (g_pw_profile) { g_pw_profile->spv_ticks += tk() - pt; g_pw_profile->spvs++; } return NULL; }
     if (g_offline) { fclose(fp); return (VkShaderModule)(uintptr_t)1; }      /* --prepare-shaders: no device; the file being there is all that is asked */
     fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
-    uint32_t *words = n > 20 && n % 4 == 0 ? malloc((size_t)n) : NULL;
-    if (words && fread(words, 1, (size_t)n, fp) == (size_t)n && words[0] == 0x07230203) {
+    uint8_t *packed = n > 12 ? malloc((size_t)n) : NULL; size_t count = 0;
+    uint32_t *words = packed && fread(packed, 1, (size_t)n, fp) == (size_t)n ? spz_read(packed, (size_t)n, &count) : NULL;
+    free(packed);
+    if (words) {
         LONG64 pm = g_pw_profile ? tk() : 0;
         if (g_pw_profile) { g_pw_profile->spv_ticks += pm - pt; g_pw_profile->spvs++; g_pw_profile->bytes += n; }
         VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        ci.codeSize = (size_t)n; ci.pCode = words;
+        ci.codeSize = count * 4; ci.pCode = words;
         if (vkCreateShaderModule(V.device, &ci, NULL, &mod) != VK_SUCCESS) mod = NULL;
         if (g_pw_profile) { g_pw_profile->module_ticks += tk() - pm; g_pw_profile->modules++; }
     } else if (g_pw_profile) { g_pw_profile->spv_ticks += tk() - pt; g_pw_profile->spvs++; }
@@ -156,7 +181,7 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
     return mod;
 }
 static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *what, uint64_t *spv_hash) {      /* any thread */
-    char path[128], log[2000];
+    char path[300], log[2000];
     uint32_t *words = NULL;
     size_t count = 0;
     VkShaderModule mod = NULL;
@@ -164,9 +189,12 @@ static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *
     *spv_hash = h;
     if ((mod = module_from_spv(h)) != NULL) { InterlockedIncrement64(&R.modules); return mod; }
     if (!g_glsl_to_spirv(stage, glsl, &words, &count, log, sizeof log)) { printf("nvn_vk: %s: glslang rejected the translated text: %s\n", what, log); fflush(stdout); return NULL; }
-    snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
-    FILE *fp = fopen(path, "wb");
-    if (fp) { int whole = fwrite(words, 4, count, fp) == count; if (fclose(fp) || !whole) remove(path); }      /* (a full disk) */
+    count = spz_strip(words, count);                /* (before the driver sees it too: the module from the file is the same one to its cache) */
+    spv_file(path, h);
+    size_t size = 0; uint8_t *packed = spz_make(words, count, &size);
+    FILE *fp = packed ? fopen(path, "wb") : NULL;
+    if (fp) { int whole = fwrite(packed, 1, size, fp) == size; if (fclose(fp) || !whole) remove(path); }      /* (a full disk) */
+    free(packed);
     if (g_offline) { g_spirv_free(words); InterlockedIncrement64(&R.modules); return (VkShaderModule)(uintptr_t)1; }
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     ci.codeSize = count * 4; ci.pCode = words;
@@ -186,7 +214,7 @@ static VkShaderModule mod_use(VStage *v) {
     LeaveCriticalSection(&g_sh_lock);
     if (m || !v->spv) return m;
     m = module_from_spv(v->spv);
-    if (!m) vkd_fail("the shader file spv/%016llx.spv in the cache folder was there at the start and cannot be read now. Start the game again", (unsigned long long)v->spv);
+    if (!m) vkd_fail("the shader file spv/%016llx.spz in the cache folder was there at the start and cannot be read now. Start the game again", (unsigned long long)v->spv);
     EnterCriticalSection(&g_sh_lock);
     VkShaderModule extra = NULL;
     if (v->mod) { extra = m; m = v->mod; } else { v->mod = m; g_mod_again++; }      /* another user was faster */
@@ -245,7 +273,7 @@ static VStage *vstage_new(uint64_t hb, int s, int code_len, const uint32_t *key,
 /* Any thread, no lock: fills v (in the table, state 1) from its record on disk, else with the translator and glslang. */
 static void vstage_build(VStage *v, const SSrc *src) {
     int s = v->stage, done = 0;
-    char path[128];
+    char path[300];
     StageRec r;
     snprintf(path, sizeof path, "%s/stage/%d_%016llx.var", vkc_dir(), s, (unsigned long long)v->hb);
     FILE *fp = fopen(path, "rb");
@@ -300,7 +328,7 @@ static void vstage_build(VStage *v, const SSrc *src) {
             }
             free(out.glsl);
             v->ok = v->mod != NULL;
-            snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)spv_hash);
+            spv_file(path, spv_hash);
             if (v->ok && (fp = fopen(path, "rb")) != NULL) { v->spv = spv_hash; fclose(fp); }
             if (v->ok) {                           /* the canonical key: only the bits the code looks at */
                 VarRec e;
@@ -1719,7 +1747,7 @@ static int piperec_cmp(const void *a, const void *b) { return memcmp(a, b, sizeo
 static void prewarm_start(void) {
     InitializeCriticalSection(&g_sh_lock); InitializeCriticalSection(&g_gpl_lock);
     InitializeConditionVariable(&g_sh_cv); InitializeConditionVariable(&g_jq_cv);
-    CreateDirectoryA(vkc_dir(), NULL); CreateDirectoryA(vkc_file("spv"), NULL); CreateDirectoryA(vkc_file("stage"), NULL);
+    vkc_open();
     if (getenv("SSBU_VK_CACHE")) printf("nvn_vk: cache folder %s (SSBU_VK_CACHE)\n", vkc_dir());
     {   HMODULE m = LoadLibraryA("ssbu_glslang.dll");
         g_glsl_to_spirv = m ? (void *)GetProcAddress(m, "ssbu_glsl_to_spirv") : NULL; g_spirv_free = m ? (void *)GetProcAddress(m, "ssbu_spirv_free") : NULL;
@@ -2740,7 +2768,7 @@ int nvn_vk_prepare_shaders(const char *dir) {
     g_offline = 1; g_game_tables = 0; g_cpredict = 0;
     InitializeCriticalSection(&g_sh_lock); InitializeCriticalSection(&g_gpl_lock);
     InitializeConditionVariable(&g_sh_cv); InitializeConditionVariable(&g_jq_cv);
-    CreateDirectoryA("../cache", NULL); CreateDirectoryA(vkc_dir(), NULL); CreateDirectoryA(vkc_file("spv"), NULL); CreateDirectoryA(vkc_file("stage"), NULL);
+    CreateDirectoryA("../cache", NULL); vkc_open();
     {   HMODULE m = LoadLibraryA("ssbu_glslang.dll");
         g_glsl_to_spirv = m ? (void *)GetProcAddress(m, "ssbu_glsl_to_spirv") : NULL; g_spirv_free = m ? (void *)GetProcAddress(m, "ssbu_spirv_free") : NULL;
         if (!g_glsl_to_spirv || !g_spirv_free) { printf("prepare-shaders: ssbu_glslang.dll cannot be loaded (build_glslang.bat makes it)\n"); return 2; }

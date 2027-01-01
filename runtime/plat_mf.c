@@ -55,6 +55,7 @@ const GUID MFVideoFormat_NV12 = FCC_GUID('N', 'V', '1', '2');
 const GUID MFAudioFormat_PCM = NUM_GUID(1);
 const GUID MFAudioFormat_Float = NUM_GUID(3);
 const GUID MFVideoFormat_H264 = FCC_GUID('H', '2', '6', '4');
+const GUID MFVideoFormat_VP90 = FCC_GUID('V', 'P', '9', '0');
 const GUID MF_MT_INTERLACE_MODE = {0xe2724bb8, 0xe676, 0x4806, {0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd}};
 const GUID MFT_FRIENDLY_NAME_Attribute = {0x314ffbae, 0x5b41, 0x4c95, {0x9c, 0x19, 0x4e, 0x7d, 0x58, 0x6f, 0xac, 0xe3}};
 const GUID IID_IMFTransform = {0xbf94c121, 0x5b05, 0x4e6f, {0x80, 0x00, 0xba, 0x59, 0x89, 0x61, 0x41, 0x4d}};
@@ -480,8 +481,10 @@ HRESULT IMFSourceReader_ReadSample(IMFSourceReader *r, DWORD stream, DWORD contr
  *     answers MF_E_TRANSFORM_STREAM_CHANGE once, the caller then takes the new output type;
  *   - this transform provides its output samples (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES): ProcessOutput gets no buffer;
  *   - DRAIN: the pictures still inside come out, then NEED_MORE_INPUT; FLUSH: everything inside is dropped.
+ * The VP9 decoder (Super Mario RPG: CRI's player cuts its films itself) works the same way, without a parser: one sample = one
+ * frame (or superframe, which libavcodec splits).
  * Synchronous, one thread per call; nnmovie_mf.c calls a decoder's transform under that decoder's lock. */
-struct IMFActivate { FFMF_HEAD volatile LONG refs; int kind; };       /* 1 = H.264 video decoder, 2 = Vorbis (listed, not activated) */
+struct IMFActivate { FFMF_HEAD volatile LONG refs; int kind; };       /* 1 = H.264 video decoder, 2 = Vorbis (listed, not activated), 3 = VP9 video decoder */
 struct IMFTransform {
     FFMF_HEAD
     volatile LONG refs;
@@ -490,7 +493,7 @@ struct IMFTransform {
     AVPacket *pkt;
     AVFrame **q;                                       /* pictures received from libavcodec, not handed out yet */
     int qn, qcap;
-    int in_w, in_h, out_w, out_h, out_set, drained;
+    int in_w, in_h, out_w, out_h, out_set, drained, vp9;
     struct SwsContext *sws;
 };
 static int h264_decoder_present(void) { return avcodec_find_decoder(AV_CODEC_ID_H264) != NULL; }
@@ -503,6 +506,7 @@ HRESULT MFTEnumEx(GUID category, UINT32 flags, const MFT_REGISTER_TYPE_INFO *in,
     int kind = 0;
     if (!(flags & MFT_ENUM_FLAG_SYNCMFT)) return S_OK;                 /* both are synchronous transforms */
     if (IsEqualGUID(&category, &MFT_CATEGORY_VIDEO_DECODER) && in && IsEqualGUID(&in->guidSubtype, &MFVideoFormat_H264) && h264_decoder_present()) kind = 1;
+    if (IsEqualGUID(&category, &MFT_CATEGORY_VIDEO_DECODER) && in && IsEqualGUID(&in->guidSubtype, &MFVideoFormat_VP90) && avcodec_find_decoder(AV_CODEC_ID_VP9)) kind = 3;
     if (IsEqualGUID(&category, &MFT_CATEGORY_AUDIO_DECODER) && in && IsEqualGUID(&in->guidSubtype, &k_vorbis) && vorbis_decoder_present()) kind = 2;
     if (!kind) return S_OK;
     IMFActivate **a = CoTaskMemAlloc(sizeof *a);
@@ -524,29 +528,31 @@ HRESULT IMFActivate_GetString(IMFActivate *a, const GUID *key, LPWSTR out, UINT3
 #else
 #define FFMF_NAME_FMT L"%s (FFmpeg libavcodec %s)"
 #endif
-    int k = swprintf(out, cch, FFMF_NAME_FMT, a->kind == 1 ? "H.264 decoder" : "Vorbis decoder", av_version_info());
+    int k = swprintf(out, cch, FFMF_NAME_FMT, a->kind == 1 ? "H.264 decoder" : a->kind == 3 ? "VP9 decoder" : "Vorbis decoder", av_version_info());
     if (k < 0) { out[0] = 0; k = 0; }
     if (len) *len = (UINT32)k;
     return S_OK;
 }
 static void mft_reset_parser(IMFTransform *t) {
     if (t->parser) av_parser_close(t->parser);
-    t->parser = av_parser_init(AV_CODEC_ID_H264);
+    t->parser = t->vp9 ? NULL : av_parser_init(AV_CODEC_ID_H264);
 }
 static void mft_drop_queue(IMFTransform *t) { for (int i = 0; i < t->qn; i++) av_frame_free(&t->q[i]); t->qn = 0; }
 HRESULT IMFActivate_ActivateObject(IMFActivate *a, const GUID *iid, void **out) {
     *out = NULL;
-    if (a->kind != 1 || !IsEqualGUID(iid, &IID_IMFTransform)) return E_NOINTERFACE;
-    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+    if ((a->kind != 1 && a->kind != 3) || !IsEqualGUID(iid, &IID_IMFTransform)) return E_NOINTERFACE;
+    const AVCodec *codec = avcodec_find_decoder(a->kind == 3 ? AV_CODEC_ID_VP9 : AV_CODEC_ID_H264);
     IMFTransform *t = calloc(1, sizeof *t);
     if (!codec || !t) { free(t); return MF_E_TOPO_CODEC_NOT_FOUND; }
+    t->vp9 = a->kind == 3;
     t->refs = 1; FFMF_INIT(t);
     t->cc = avcodec_alloc_context3(codec);
     t->pkt = av_packet_alloc();
     mft_reset_parser(t);
-    if (!t->cc || !t->pkt || !t->parser) { IMFTransform_Release(t); return E_OUTOFMEMORY; }
+    if (!t->cc || !t->pkt || (!t->parser && !t->vp9)) { IMFTransform_Release(t); return E_OUTOFMEMORY; }
     t->cc->pkt_timebase = (AVRational){1, 10000000};  /* sample times stay in 100 ns */
     t->cc->thread_count = 0;
+    if (t->vp9) { t->cc->thread_count = 4; t->cc->thread_type = FF_THREAD_SLICE; }    /* a picture per packet, none held back */
     if (avcodec_open2(t->cc, codec, NULL) < 0) { IMFTransform_Release(t); return MF_E_TOPO_CODEC_NOT_FOUND; }
     *out = t;
     return S_OK;
@@ -572,7 +578,7 @@ HRESULT IMFTransform_SetInputType(IMFTransform *t, DWORD stream, IMFMediaType *t
     GUID sub = GUID_NULL;
     if (stream) return MF_E_INVALIDSTREAMNUMBER;
     if (!type) return S_OK;
-    if (IMFMediaType_GetGUID(type, &MF_MT_SUBTYPE, &sub) != S_OK || !IsEqualGUID(&sub, &MFVideoFormat_H264)) return MF_E_INVALIDMEDIATYPE;
+    if (IMFMediaType_GetGUID(type, &MF_MT_SUBTYPE, &sub) != S_OK || !IsEqualGUID(&sub, t->vp9 ? &MFVideoFormat_VP90 : &MFVideoFormat_H264)) return MF_E_INVALIDMEDIATYPE;
     mft_size_of(type, &t->in_w, &t->in_h);
     return S_OK;
 }
@@ -632,7 +638,7 @@ HRESULT IMFTransform_ProcessMessage(IMFTransform *t, MFT_MESSAGE_TYPE msg, ULONG
         t->drained = 0;
     } else if (msg == MFT_MESSAGE_COMMAND_DRAIN && !t->drained) {
         uint8_t *au = NULL; int au_len = 0;            /* the picture the parser still holds, then the decoder's own */
-        av_parser_parse2(t->parser, t->cc, &au, &au_len, NULL, 0, AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
+        if (t->parser) av_parser_parse2(t->parser, t->cc, &au, &au_len, NULL, 0, AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
         if (au_len > 0) {
             t->pkt->data = au; t->pkt->size = au_len; t->pkt->pts = t->parser->pts; t->pkt->dts = AV_NOPTS_VALUE;
             mft_send(t, t->pkt);
@@ -650,6 +656,14 @@ HRESULT IMFTransform_ProcessInput(IMFTransform *t, DWORD stream, IMFSample *s, D
     if (t->drained) { avcodec_flush_buffers(t->cc); mft_reset_parser(t); t->drained = 0; }    /* input after a drain: a new stream */
     const uint8_t *data = s->b->data;
     int left = (int)s->b->len;
+    if (t->vp9 && left > 0) {
+        if (av_new_packet(t->pkt, left) < 0) return E_OUTOFMEMORY;      /* (a copy with the padding libavcodec reads past the end) */
+        memcpy(t->pkt->data, data, (size_t)left);
+        t->pkt->pts = s->time; t->pkt->dts = AV_NOPTS_VALUE;
+        mft_send(t, t->pkt);
+        av_packet_unref(t->pkt);
+        return S_OK;
+    }
     while (left > 0) {
         uint8_t *au = NULL; int au_len = 0;
         int used = av_parser_parse2(t->parser, t->cc, &au, &au_len, data, left, s->time, AV_NOPTS_VALUE, 0);

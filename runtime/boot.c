@@ -259,6 +259,7 @@ static DWORD WINAPI guest_main(LPVOID arg) {
     { void hitch_set_main(Ctx *c); hitch_set_main(&c); }      /* hitch.c: SSBU_HITCH */
     { void os_main_thread_stack(uint64_t stack, uint64_t size); os_main_thread_stack((uint64_t)stack, stack_size); }
 
+    { void os_stop_main(Ctx *c); os_stop_main(&c); }          /* os_threads.c: nn::os::SuspendThread of the main thread */
     printf("\n[phase 1] nninitStartup\n");
     trace_printf("=== phase 1: nninitStartup\n");
     call_guest(&c, NNINIT_STARTUP);

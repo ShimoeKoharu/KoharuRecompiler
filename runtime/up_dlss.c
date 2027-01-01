@@ -114,7 +114,7 @@ static NgxPicture pic(const UpImage *m, int writes) {
     return p;
 }
 static int dlss_run(const UpFrame *f) {
-    NgxResult r; Params *p = G.pr; NgxPicture c = pic(&f->color, 0), d = pic(&f->depth, 0), m = pic(&f->motion, 0), o = pic(&f->out, 1);
+    NgxResult r; Params *p = G.pr; NgxPicture c = pic(&f->color, 0), d = pic(&f->depth, 0), m = pic(&f->motion, 0), o = pic(&f->out, 1), b = pic(&f->moved, 0);
     if (G.failed) return 0;
     if (!G.feat) {                             /* made by the first frame: it needs a command buffer */
         const float s = (float)G.oh / (float)G.h;
@@ -125,7 +125,7 @@ static int dlss_run(const UpFrame *f) {
         r = G.create(G.dev, f->cmd, NGX_SUPER_SAMPLING, p, &G.feat);
         if (NGX_BAD(r) || !G.feat) { printf("nvn_vk_temporal: DLSS: the feature was not made (%08x)\n", r); G.feat = NULL; G.failed = 1; return 0; }
     }
-    set_p(p, "Color", &c); set_p(p, "Depth", &d); set_p(p, "MotionVectors", &m); set_p(p, "Output", &o);
+    set_p(p, "Color", &c); set_p(p, "Depth", &d); set_p(p, "MotionVectors", &m); set_p(p, "Output", &o); set_p(p, "DLSS.Input.Bias.Current.Color.Mask", &b);
     set_f(p, "Jitter.Offset.X", f->shift_x); set_f(p, "Jitter.Offset.Y", f->shift_y); set_f(p, "MV.Scale.X", 1.0f); set_f(p, "MV.Scale.Y", 1.0f);
     set_f(p, "Sharpness", 0.0f); set_i(p, "Reset", f->reset != 0); set_f(p, "FrameTimeDeltaInMsec", f->ms);
     set_u(p, "DLSS.Render.Subrect.Dimensions.Width", (unsigned)G.w); set_u(p, "DLSS.Render.Subrect.Dimensions.Height", (unsigned)G.h);

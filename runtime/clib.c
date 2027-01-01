@@ -187,6 +187,19 @@ static void c_fprintf(Ctx *c) {
     RET((int64_t)n);
 }
 
+static void c_vprintf(Ctx *c) {                       /* (format, va_list) */
+    char buf[2048];
+    Args a;
+    args_va(&a, c, A1);
+    int n = guest_format(buf, sizeof buf, STR(0), &a);
+    trace_printf("     guest vprintf: %s", buf);
+    RET((int64_t)n);
+}
+static void c_puts(Ctx *c) { trace_printf("     guest puts: %s\n", STR(0)); RET(1); }
+static void c_fputs(Ctx *c) { trace_printf("     guest fputs: %s", STR(0)); RET(1); }
+static void c_fputc(Ctx *c) { trace_printf("%c", (int)(uint8_t)A0); RET((uint8_t)A0); }
+static void c_fwrite(Ctx *c) { trace_printf("     guest fwrite: %.*s", (int)(A1 * A2 > 2000 ? 2000 : A1 * A2), STR(0)); RET(A2); }      /* only the standard streams can be written (nnlibc2.c fopen) */
+
 /* ---------------------------------------------------------------- formatted input (sscanf family)
  * One engine with the C99 / musl rules: white space in the format skips any white space, other characters
  * must match, conversions d i u o x X p (with base prefixes), a e f g (decimal, hex floats, inf, nan),
@@ -505,7 +518,7 @@ static void c_posix_memalign(Ctx *c) {                                          
 }
 
 static const ImportDef clib_imports[] = {
-    {"sprintf", c_sprintf}, {"snprintf", c_snprintf}, {"vsnprintf", c_vsnprintf}, {"printf", c_printf}, {"fprintf", c_fprintf},
+    {"sprintf", c_sprintf}, {"snprintf", c_snprintf}, {"vsnprintf", c_vsnprintf}, {"printf", c_printf}, {"vprintf", c_vprintf}, {"puts", c_puts}, {"fputs", c_fputs}, {"fputc", c_fputc}, {"fwrite", c_fwrite}, {"fprintf", c_fprintf},
     {"_ZN2nn4util8SNPrintfEPcmPKcz", c_snprintf}, {"_ZN2nn4util9VSNPrintfEPcmPKcSt9__va_list", c_vsnprintf},
     {"sscanf", c_sscanf}, {"vsscanf", c_vsscanf},
     {"bsearch", c_bsearch}, {"qsort", c_qsort},

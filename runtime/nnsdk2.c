@@ -439,6 +439,7 @@ static void install_mem_overrides(void) {
     sdk_host_override("pthread_setspecific", pt_setspecific);
     sdk_host_override("_ZN2nn2os19AllocateMemoryBlockEPmm", os_AllocateMemoryBlock);
     sdk_host_override("_ZN2nn2os15FreeMemoryBlockEmm", os_FreeMemoryBlock);
+    sdk_host_override("_ZN2nn2os15QueryMemoryInfoEPNS0_10MemoryInfoE", import_lookup("_ZN2nn2os15QueryMemoryInfoEPNS0_10MemoryInfoE"));
     sdk_host_override("_ZN2nn2os19SetMemoryPermissionEmmNS0_16MemoryPermissionE", os_SetMemoryPermission);
     sdk_host_override("_ZN2nn2os18SetMemoryAttributeEmmNS0_15MemoryAttributeE", os_SetMemoryAttribute);
     sdk_host_override("_ZN2nn2os17FreeAddressRegionEm", os_FreeAddressRegion2);

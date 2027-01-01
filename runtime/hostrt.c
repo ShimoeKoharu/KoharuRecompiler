@@ -9,6 +9,7 @@
 #include <dbghelp.h>                                /* minidump types; dbghelp.dll itself is loaded only when a dump is written */
 #include "runtime.h"
 #include "hostrt.h"
+extern volatile LONG g_os_stops; void os_stop_here(void);      /* os_threads.c: nn::os::SuspendThread */
 
 #define FILE_OFF 0x1000ULL
 #define IMAGE_SIZE 0x7500000ULL          /* the whole image with bss: 13.0.4 and 13.0.5 both end below it */
@@ -402,6 +403,7 @@ void call_indirect(Ctx *c, uint64_t addr) {
         if (g_hostfn[i].fnu) g_hostfn[i].fnu(c, g_hostfn[i].user); else g_hostfn[i].fn(c);
         c->in_import = saved_name;
         c->import_from = saved_from;
+        if (g_os_stops && !saved_name) os_stop_here();
         return;
     }
     if (addr >= IMPORT_BASE && addr < IMPORT_BASE + (uint64_t)dyn_sym_count * IMPORT_SLOT) {
@@ -717,6 +719,7 @@ static void host_import_real(Ctx *c, int sym) {
         g_handlers[sym](c);
         c->in_import = saved_name;
         c->import_from = saved_from;
+        if (g_os_stops && !saved_name) os_stop_here();
         if (g_guest_frozen) guest_freeze_wait();
         return;
     }
@@ -748,6 +751,7 @@ static void host_import_real(Ctx *c, int sym) {
     }
     c->in_import = saved_name;
     c->import_from = saved_from;
+    if (g_os_stops && !saved_name) os_stop_here();
     if (g_guest_frozen) guest_freeze_wait();
 }
 
@@ -813,6 +817,7 @@ void report_and_exit(int code) {
     os_thread_report(stdout);
     module_coverage_report(stdout);
     if (g_trace) { print_import_summary(g_trace); print_hostfn_summary(g_trace); fclose(g_trace); }
+    { void fs_scratch_remove(void); fs_scratch_remove(); }
     fflush(stdout);
     ExitProcess((UINT)code);
 }

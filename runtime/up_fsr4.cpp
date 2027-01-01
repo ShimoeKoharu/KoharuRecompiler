@@ -62,7 +62,7 @@ static FfxApiResource a_res(const UpImage &m) {
 static int a_run(const UpFrame *f) {
     ffxDispatchDescUpscale d; memset(&d, 0, sizeof d);
     d.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE; d.commandList = (void *)f->cmd;
-    d.color = a_res(f->color); d.depth = a_res(f->depth); d.motionVectors = a_res(f->motion); d.output = a_res(f->out);
+    d.color = a_res(f->color); d.depth = a_res(f->depth); d.motionVectors = a_res(f->motion); d.reactive = a_res(f->moved); d.output = a_res(f->out);
     d.jitterOffset.x = f->shift_x; d.jitterOffset.y = f->shift_y; d.motionVectorScale.x = d.motionVectorScale.y = 1.0f;
     d.renderSize.width = (uint32_t)A.w; d.renderSize.height = (uint32_t)A.h; d.upscaleSize.width = (uint32_t)A.ow; d.upscaleSize.height = (uint32_t)A.oh;
     d.frameTimeDelta = f->ms; d.preExposure = 1.0f; d.reset = f->reset != 0; d.cameraNear = f->znear; d.cameraFar = f->zfar; d.cameraFovAngleVertical = f->fovy; d.viewSpaceToMetersFactor = 1.0f;

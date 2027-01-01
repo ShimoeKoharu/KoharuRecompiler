@@ -66,7 +66,7 @@ GAMES = [
          system_titles=(0x0100000000000802,)),
     Game('smrpg', 'Super Mario RPG', 'Super Mario RPG', 0x0100BC0018138000,
          {0x2323df8: '1.0.1'}, {0x5dc540}, ('Data',),
-         EARLY, 'Early: it can be built, but stops right after the start.', '1.0.1', 65536, 20),
+         STARTS, 'Plays: the opening film, the first rooms, a battle and saving. Not tried further.', '1.0.1', 65536, 20),
     Game('sm3dw', 'Super Mario 3D World + Bowser\'s Fury', 'Super Mario 3D World', 0x010028600EBDA000,
          {0x9c4a90: '1.2.2'}, {0x582540}, ('ObjectData', 'StageData', 'SystemData'),
          STARTS, 'Plays: the first level of 3D World and the start of Bowser\'s Fury. Not tried further.', '1.2.2', 262144, 10),

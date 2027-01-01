@@ -22,7 +22,7 @@ static struct {
     PImg in, mid, out;
 } PP;
 static struct {
-    struct { PImg pic, luma, flow; double t; } ring[FG_RING];      /* t: when the picture is due, seconds */
+    struct { PImg pic, luma, flow; double t; int gap; } ring[FG_RING];      /* t: when the picture is due, seconds; gap: the game stood still before it */
     PImg raw, med;                                      /* the vectors before the median, and after it (one per 16x16; ring.flow: refined, one per 8x8) */
     int64_t n;                                          /* pictures taken so far; the newest is ring[(n - 1) % FG_RING] */
     int have, srgb;                                     /* how many of them follow one another */
@@ -299,6 +299,7 @@ static int fg_take(VTex *vt, VTex *src, int s4[4]) {
     if (vt->rs && vt->sx > 1.0f) rs_reduce(&src, s4, d4[2], d4[3]);
     double now = display_fg_now(), dt = now - FG.arrived; int cur = (int)(FG.n % FG_RING), old = (int)((FG.n + FG_RING - 1) % FG_RING);
     FG.arrived = now;
+    FG.ring[cur].gap = dt > 2.2 * (FG.period > 1.0 / 60 ? FG.period : 1.0 / 60);      /* the game stopped for a moment: too much changed for a picture in between */
     if (!FG.have || dt > 0.1) { FG.have = 0; FG.period = 1.0 / 60; FG.ring[cur].t = now; }
     else {
         if (dt > FG.period * 1.6 || dt < FG.period * 0.6) FG.period += (dt - FG.period) * 0.3; else FG.period += (dt - FG.period) * 0.05;
@@ -337,6 +338,7 @@ static void fg_show(double tick) {
     t = (c - FG.ring[lo].t) / (FG.ring[hi].t - FG.ring[lo].t);
     if (t < 0) t = 0;
     if (t > 1) t = 1;
+    if (FG.ring[hi].gap) t = t < 0.5 ? 0 : 1;
     if (t >= 1 && FG.shown_c >= FG.ring[hi].t && !menu_is_open()) { FG.skipped++; return; }      /* the game stands still: its last picture is on the screen */
     if (t < 0.04) t = 0; else if (t > 0.96) t = 1;      /* a whole picture of the game: sharper than one made for 0.5 ms beside it */
     if (!V.swapchain || swapchain_window_changed()) return;      /* vk_present2 makes it again */
@@ -393,10 +395,11 @@ static void fg_show(double tick) {
 }
 void nvn_vk_fg_job(void *arg) { double tick = display_fg_now(); (void)arg; InterlockedExchange(&g_fg_queued, 0); if (V.alive) fg_show(tick); }
 void nvn_vk_fg_queued(void) { InterlockedExchange(&g_fg_queued, 1); }
+static void pimg_free(PImg *q) { if (q->img) { vkDestroyImageView(V.device, q->view, NULL); vkDestroyImage(V.device, q->img, NULL); } memset(q, 0, sizeof *q); }
 static void pp_shutdown(void) {
-    PImg *p[] = {&PP.in, &PP.mid, &PP.out, &FG.raw, &FG.med};
     InterlockedExchange(&g_fg_on, 0);
-    for (int i = 0; i < 5 + FG_RING * 3; i++) { PImg *q = i < 5 ? p[i] : &((PImg *)&FG.ring[(i - 5) / 3])[(i - 5) % 3]; if (q->img) { vkDestroyImageView(V.device, q->view, NULL); vkDestroyImage(V.device, q->img, NULL); memset(q, 0, sizeof *q); } }
+    pimg_free(&PP.in); pimg_free(&PP.mid); pimg_free(&PP.out); pimg_free(&FG.raw); pimg_free(&FG.med);
+    for (int i = 0; i < FG_RING; i++) { pimg_free(&FG.ring[i].pic); pimg_free(&FG.ring[i].luma); pimg_free(&FG.ring[i].flow); }
     for (int i = 0; i < PP_N; i++) if (PP.pipe[i]) vkDestroyPipeline(V.device, PP.pipe[i], NULL);
     if (PP.pool) vkDestroyDescriptorPool(V.device, PP.pool, NULL);
     if (PP.lin) vkDestroySampler(V.device, PP.lin, NULL);

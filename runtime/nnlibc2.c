@@ -347,6 +347,24 @@ static void c_ungetc(Ctx *c) {                          /* (ch, stream) */
     f->ungot = (int)(uint8_t)A0; f->eof = 0;
     RET((uint8_t)A0);
 }
+static void c_ftell(Ctx *c) { GFile *f = gfile(A0); RET(f ? (uint64_t)(f->pos - (f->ungot >= 0)) : (uint64_t)-1); }
+static void c_fseek(Ctx *c) {                           /* (stream, long offset, int from) */
+    GFile *f = gfile(A0);
+    int from = (int)A2;
+    int64_t to = f ? (from == 0 ? 0 : from == 1 ? f->pos - (f->ungot >= 0) : f->size) + (int64_t)A1 : -1;
+    if (!f || f->kind || to < 0 || from > 2) { RET(-1); return; }
+    f->pos = to; f->eof = 0; f->ungot = -1;
+    RET(0);
+}
+static void c_fgets(Ctx *c) {                           /* (char *, int, stream) */
+    GFile *f = gfile(A2);
+    char *out = (char *)(uintptr_t)A0;
+    int n = (int)A1, k = 0;
+    if (!f || n < 1) { RET(0); return; }
+    while (k < n - 1) { uint8_t ch; if (gfile_read(c, f, &ch, 1) != 1) break; out[k++] = (char)ch; if (ch == 10) break; }
+    if (!k) { RET(0); return; }
+    out[k] = 0;
+}
 static void c_feof(Ctx *c) { GFile *f = gfile(A0); RET(f ? f->eof : 0); }
 static void c_ferror(Ctx *c) { GFile *f = gfile(A0); RET(f ? f->err : 0); }
 static void c_fflush(Ctx *c) { RET(0); }               /* output streams go to the trace unbuffered (see clib.c fprintf) */
@@ -435,7 +453,7 @@ static const ImportDef libc2_imports[] = {
     {"__letf2", tf_cmp_le}, {"__lttf2", tf_cmp_le}, {"__eqtf2", tf_cmp_le}, {"__netf2", tf_cmp_le}, {"__cmptf2", tf_cmp_le},
     {"__getf2", tf_cmp_ge}, {"__gttf2", tf_cmp_ge}, {"__unordtf2", tf_unord},
     {"fopen", c_fopen}, {"freopen", c_freopen}, {"fclose", c_fclose}, {"fread", c_fread}, {"getc", c_getc}, {"fgetc", c_getc},
-    {"ungetc", c_ungetc}, {"feof", c_feof}, {"ferror", c_ferror}, {"fflush", c_fflush},
+    {"ungetc", c_ungetc}, {"fseek", c_fseek}, {"ftell", c_ftell}, {"fgets", c_fgets}, {"feof", c_feof}, {"ferror", c_ferror}, {"fflush", c_fflush},
     {"localeconv", c_localeconv}, {"gmtime", c_gmtime}, {"gmtime_r", c_gmtime_r}, {"pthread_join", c_pthread_join},
 };
 

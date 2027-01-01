@@ -27,7 +27,7 @@
 #define FFMF_AV_FUNCS(X) \
     X(U, av_channel_layout_default) X(U, av_frame_alloc) X(U, av_frame_free) X(U, av_frame_unref) X(U, av_free) X(U, av_freep) \
     X(U, av_malloc) X(U, av_rescale_q) X(U, av_rescale_rnd) X(U, av_strerror) X(U, av_version_info) \
-    X(C, av_packet_alloc) X(C, av_packet_free) X(C, av_packet_move_ref) X(C, av_packet_unref) X(C, av_parser_close) \
+    X(C, av_new_packet) X(C, av_packet_alloc) X(C, av_packet_free) X(C, av_packet_move_ref) X(C, av_packet_unref) X(C, av_parser_close) \
     X(C, av_parser_init) X(C, av_parser_parse2) X(C, avcodec_alloc_context3) X(C, avcodec_find_decoder) \
     X(C, avcodec_flush_buffers) X(C, avcodec_free_context) X(C, avcodec_get_name) X(C, avcodec_open2) \
     X(C, avcodec_parameters_to_context) X(C, avcodec_receive_frame) X(C, avcodec_send_packet) X(C, avcodec_version) \
@@ -48,6 +48,7 @@ FFMF_AV_FUNCS(FFMF_PTR)
 #define av_rescale_rnd (*p_av_rescale_rnd)
 #define av_strerror (*p_av_strerror)
 #define av_version_info (*p_av_version_info)
+#define av_new_packet (*p_av_new_packet)
 #define av_packet_alloc (*p_av_packet_alloc)
 #define av_packet_free (*p_av_packet_free)
 #define av_packet_move_ref (*p_av_packet_move_ref)
@@ -139,6 +140,8 @@ const char ffmf_tag[1];
 #define MFMediaType_Audio ffmf_MFMediaType_Audio
 #define MFVideoFormat_NV12 ffmf_MFVideoFormat_NV12
 #define MFVideoFormat_H264 ffmf_MFVideoFormat_H264
+#undef MFVideoFormat_VP90
+#define MFVideoFormat_VP90 ffmf_MFVideoFormat_VP90
 #define MFAudioFormat_PCM ffmf_MFAudioFormat_PCM
 #define MFAudioFormat_Float ffmf_MFAudioFormat_Float
 #define MFT_FRIENDLY_NAME_Attribute ffmf_MFT_FRIENDLY_NAME_Attribute

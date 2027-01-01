@@ -61,6 +61,7 @@ typedef struct Obj {
     void *fls_fiber;                         /* (R2) the host fiber that was switched away when `fls` was noted */
     void *fls;                               /* fibers: the fighter runtime's per-fiber block (FLS slot g_r1_fls_idx) when it last switched away (R1) */
     int is_pthread, detached;                /* pthread_create threads: joinable / detached */
+    volatile LONG susp; volatile int stop_seen; int srun, sheld; uint64_t sthread; Ctx *sctx;      /* SuspendThread (below) */
     uint64_t retval;                         /* pthread_create threads: start routine's result, for pthread_join */
     DWORD rw_owner;                          /* reader/writer locks: host thread holding the write lock, 0 = none */
     int rw_readers, rw_wcount, rw_wreads;    /* reader/writer locks: readers, write recursion, reads taken by the writer */
@@ -446,6 +447,106 @@ const char *guest_thread_name_of(DWORD tid) {
     return NULL;
 }
 
+/* nn::os::SuspendThread / ResumeThread / GetThreadContext: Unity's garbage collector stops every thread, reads its registers and
+ * stack, and lets it go on. A thread in the game's code is stopped on the spot (Linux: a signal; Windows: SuspendThread). One inside
+ * a function of ours may hold a lock of the runtime, so it is only marked and stops when it returns to the game (os_stop_here, called by
+ * hostrt.c): until then it does not touch the registers or the stack the collector reads. */
+volatile LONG g_os_stops;                             /* threads with susp > 0 */
+static __declspec(thread) Obj *t_stop_obj;
+static uint64_t g_stop_main;                          /* the main thread's Obj gets its context and host thread here */
+static void stop_wait(Obj *o) { while (o->susp > 0) Sleep(0); }
+void os_stop_here(void) { if (t_stop_obj && t_stop_obj->susp > 0) stop_wait(t_stop_obj); }
+#ifndef _WIN32
+#include <errno.h>
+#include <signal.h>
+#include <pthread.h>
+#include <time.h>
+static void stop_signal(int sig) {
+    int e = errno;
+    Obj *o = t_stop_obj;
+    (void)sig;
+    if (o) {
+        __atomic_store_n(&o->stop_seen, 1, __ATOMIC_SEQ_CST);
+        if (!o->sctx || !o->sctx->in_import) while (o->susp > 0) { struct timespec t = {0, 50000}; nanosleep(&t, NULL); }
+    }
+    errno = e;
+}
+#endif
+static void stop_enter(Obj *o, Ctx *c) {
+#ifndef _WIN32
+    static volatile LONG once;
+    if (!InterlockedExchange(&once, 1)) { struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = stop_signal; sa.sa_flags = SA_RESTART; sigfillset(&sa.sa_mask); sigaction(SIGUSR2, &sa, NULL); }
+    o->sthread = (uint64_t)pthread_self();
+#else
+    HANDLE h = NULL;
+    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    o->sthread = (uint64_t)(uintptr_t)h;
+#endif
+    o->sctx = c; t_stop_obj = o;
+    EnterCriticalSection(&o->cs); o->srun = 1; LeaveCriticalSection(&o->cs);
+    os_stop_here();
+}
+static void stop_leave(Obj *o) {
+    EnterCriticalSection(&o->cs); o->srun = 0; LeaveCriticalSection(&o->cs);      /* from here on nobody signals this thread */
+    t_stop_obj = NULL; o->sctx = NULL;
+#ifdef _WIN32
+    if (o->sthread) CloseHandle((HANDLE)(uintptr_t)o->sthread);
+#endif
+    o->sthread = 0;
+}
+void os_stop_main(Ctx *c) { g_stop_main = (uint64_t)(uintptr_t)g_main_thread; stop_enter(obj(g_stop_main), c); }      /* boot.c */
+static void os_SuspendThread(Ctx *c) {                /* (ThreadType *) -> the count before */
+    Obj *o = obj(A0);
+    EnterCriticalSection(&o->cs);
+    int was = o->susp;
+    o->stop_seen = 0;
+    InterlockedIncrement(&o->susp);
+    if (!was) InterlockedIncrement(&g_os_stops);
+    if (!was && o->srun && o != t_stop_obj) {
+#ifndef _WIN32
+        if (!pthread_kill((pthread_t)o->sthread, SIGUSR2)) while (!__atomic_load_n(&o->stop_seen, __ATOMIC_SEQ_CST)) sched_yield();
+#else
+        HANDLE h = (HANDLE)(uintptr_t)o->sthread;
+        if (SuspendThread(h) != (DWORD)-1) {
+            CONTEXT x; x.ContextFlags = CONTEXT_CONTROL; GetThreadContext(h, &x);      /* SuspendThread only asks; this waits until it stands */
+            if (o->sctx && o->sctx->in_import) ResumeThread(h); else o->sheld = 1;
+        }
+#endif
+    }
+    LeaveCriticalSection(&o->cs);
+    if (o == t_stop_obj) { RET(was); return; }        /* itself: it stops when this function returns */
+    RET(was);
+}
+static void os_ResumeThread(Ctx *c) {                 /* -> the count before */
+    Obj *o = obj(A0);
+    EnterCriticalSection(&o->cs);
+    int was = o->susp;
+    if (was > 0) {
+        if (was == 1) InterlockedDecrement(&g_os_stops);
+        InterlockedDecrement(&o->susp);
+#ifdef _WIN32
+        if (was == 1 && o->sheld) { o->sheld = 0; ResumeThread((HANDLE)(uintptr_t)o->sthread); }
+#endif
+    }
+    LeaveCriticalSection(&o->cs);
+    RET(was);
+}
+static void os_GetThreadSuspendCount(Ctx *c) { RET(obj(A0)->susp); }
+static void os_GetThreadContext(Ctx *c) {             /* (ThreadContextInfoAarch64 *out, const ThreadType *): x0..x28, fp, lr, sp, pc, pstate, v0..v31, fpcr, fpsr, tpidr */
+    uint64_t *out = (uint64_t *)(uintptr_t)A0;
+    Obj *o = obj(A1);
+    memset(out, 0, 0x320);
+    const Ctx *t = o->sctx;
+    if (t) {
+        memcpy(out, t->x, 31 * 8);
+        out[31] = t->x[31]; out[32] = t->fn;
+        memcpy(out + 34, t->v, sizeof t->v);
+        out[34 + 64 + 1] = t->tpidr;
+    } else out[31] = o->stack + o->stack_size;        /* not started or finished: nothing on its stack */
+}
+static void os_GetThreadNamePointer(Ctx *c) { Obj *o = obj(A0); RET(o->name ? o->name : (uint64_t)(uintptr_t)""); }
+static void os_TryWaitThread(Ctx *c) { Obj *o = obj(A0); RET(!o->thread || WaitForSingleObject(o->thread, 0) == WAIT_OBJECT_0); }
+
 static DWORD WINAPI thread_main(LPVOID arg) {
     Obj *o = arg;
     t_thread = o->key;
@@ -458,7 +559,9 @@ static DWORD WINAPI thread_main(LPVOID arg) {
     c->x[0] = o->arg;
     trace_printf("--- thread %llx started (entry %llx, name %s)\n", (unsigned long long)o->key, (unsigned long long)o->fn,
                  o->name ? (const char *)(uintptr_t)o->name : "?");
+    stop_enter(o, c);
     call_guest(c, o->fn);
+    stop_leave(o);
     pkey_run_destructors(c);                          /* pthread keys a plugin's Rust std made on this game thread */
     tls_run_destructors(c);
     trace_printf("--- thread %llx finished\n", (unsigned long long)o->key);
@@ -472,7 +575,14 @@ static DWORD WINAPI thread_main(LPVOID arg) {
 /* The stack's address and size in the ThreadType itself, +0x50 and +0x58 in every SDK seen (10.4 to 20: nn::os::GetCurrentStackInfo
  * reads them there). Games read them without asking the SDK: sead's "is this text on a stack?" decides with them whether a name has to
  * be copied. With zeros there Super Mario 3D World kept names in buffers long gone, took two models for the same and crashed. */
-static void thread_type_stack(uint64_t type, uint64_t stack, uint64_t size) { if (type) { wr64(type + 0x50, stack); wr64(type + 0x58, size); } }
+static void thread_type_stack(uint64_t type, uint64_t stack, uint64_t size) {
+    static volatile LONG handles = 0x100;
+    if (!type) return;
+    wr64(type + 0x50, stack); wr64(type + 0x58, size);
+    /* +0x1b0: the kernel's handle of the thread. Unity's garbage collector keeps its list of threads by it, 0 = empty place: with zeros
+     * it looked at no stack at all and threw away what only a stack pointed to (Super Mario RPG, SDK 14). */
+    if (g_game_build == GAME_OTHER) wr32(type + 0x1b0, (uint32_t)InterlockedIncrement(&handles));
+}
 void os_main_thread_stack(uint64_t stack, uint64_t size) {
     g_main_stack_base = stack; g_main_stack_size = size;
     thread_type_stack((uint64_t)(uintptr_t)g_main_thread, stack, size);
@@ -848,6 +958,21 @@ static void sem_acquire(Ctx *c) {
     o->count--;
     LeaveCriticalSection(&o->cs);
 }
+static int sem_take(Obj *o, DWORD ms) {
+    int ok = 1;
+    DWORD t0 = GetTickCount();
+    EnterCriticalSection(&o->cs);
+    while (o->count <= 0) {
+        DWORD gone = GetTickCount() - t0;
+        if (ms != INFINITE && gone >= ms) { ok = 0; break; }
+        SleepConditionVariableCS(&o->cv, &o->cs, ms == INFINITE ? INFINITE : ms - gone);
+    }
+    if (ok) o->count--;
+    LeaveCriticalSection(&o->cs);
+    return ok;
+}
+static void sem_tryacquire(Ctx *c) { RET(sem_take(obj(A0), 0)); }
+static void sem_timedacquire(Ctx *c) { RET(sem_take(obj(A0), ns_to_ms((int64_t)A1))); }      /* (semaphore, TimeSpan) */
 static void sem_release(Ctx *c) {
     L1O("semaphore RELEASE", A0);
     Obj *o = obj(A0);
@@ -952,6 +1077,8 @@ static void tev_start_once(Ctx *c) {                  /* (event, TimeSpan first)
     if (CreateTimerQueueTimer(&t, NULL, timer_fire, (void *)(uintptr_t)A0, ns_to_ms((int64_t)A1), 0, WT_EXECUTEDEFAULT)) obj(A0)->user = (uint64_t)(uintptr_t)t;
 }
 static void tev_finalize(Ctx *c) { tev_stop(A0); }
+static void tev_stop_import(Ctx *c) { tev_stop(A0); }
+static void std_sleep_for(Ctx *c) { sleep_ns((int64_t)rd64(A0)); }      /* std::this_thread::sleep_for(const nanoseconds &) */
 
 /* ---------------------------------------------------------------- multi-wait (polling implementation) */
 static void mw_init(Ctx *c) { obj_reset(A0); }
@@ -1192,7 +1319,9 @@ static DWORD WINAPI pthread_main(LPVOID arg) {
     thread_slots_stale(o, slot);
     c->x[0] = o->arg;
     trace_printf("--- pthread %llx started (entry %llx)\n", (unsigned long long)o->key, (unsigned long long)o->fn);
+    stop_enter(o, c);
     call_guest(c, o->fn);
+    stop_leave(o);
     uint64_t ret = c->x[0];
     pkey_run_destructors(c);
     tls_run_destructors(c);
@@ -1441,3 +1570,17 @@ void register_thread_imports(void) {
     register_imports(thread_imports, (int)(sizeof thread_imports / sizeof thread_imports[0]));
 }
 int guest_thread_count(void) { return (int)g_thread_count; }
+
+/* Functions Unity games import on top of the ones above (nnmore.c registers them where a name has no handler yet) */
+const ImportDef unity_os_imports[] = {
+    {"_ZN2nn2os13SuspendThreadEPNS0_10ThreadTypeE", os_SuspendThread}, {"_ZN2nn2os12ResumeThreadEPNS0_10ThreadTypeE", os_ResumeThread},
+    {"_ZN2nn2os21GetThreadSuspendCountEPKNS0_10ThreadTypeE", os_GetThreadSuspendCount},
+    {"_ZN2nn2os16GetThreadContextEPNS0_24ThreadContextInfoAarch64EPKNS0_10ThreadTypeE", os_GetThreadContext},
+    {"_ZN2nn2os20GetThreadNamePointerEPKNS0_10ThreadTypeE", os_GetThreadNamePointer}, {"_ZN2nn2os13TryWaitThreadEPNS0_10ThreadTypeE", os_TryWaitThread},
+    {"_ZN2nn2os19TryAcquireSemaphoreEPNS0_13SemaphoreTypeE", sem_tryacquire},
+    {"_ZN2nn2os21TimedAcquireSemaphoreEPNS0_13SemaphoreTypeENS_8TimeSpanE", sem_timedacquire},
+    {"_ZN2nn2os14StopTimerEventEPNS0_14TimerEventTypeE", tev_stop_import},
+    {"_ZN2nn2os6detail36InternalCriticalSectionImplByHorizon5EnterEv", mtx_lock}, {"_ZN2nn2os6detail36InternalCriticalSectionImplByHorizon5LeaveEv", mtx_unlock},
+    {"_ZNSt3__111this_thread9sleep_forERKNS_6chrono8durationIxNS_5ratioILl1ELl1000000000EEEEE", std_sleep_for},
+};
+const int unity_os_count = (int)(sizeof unity_os_imports / sizeof unity_os_imports[0]);

@@ -5,7 +5,8 @@
  * picture is made in the window's size from this frame and the ones before, which are moved to where things are now: the camera of both
  * frames is in the constant buffer of every draw (2496 bytes: view at 0, view-projection at 48, projection at 112), the distance in the depth
  * image. From there on the game's image IS the full-size one (the texture's image is exchanged until the frame ends), so menus are drawn sharp.
- * Things that move by themselves (residents) have no vectors: what does not fit the new frame's neighbourhood is dropped from the history.
+ * Things that move by themselves (residents) have no vectors: where the distance is not what the camera's motion says it was, something moved,
+ * and the frames before are not used there (k_prep 3, 4); what does not fit the new frame's neighbourhood is dropped from the history.
  * upscaler = fsr2, fsr3, fsr4, dlss: the same, but the picture is made by AMD's or NVIDIA's code (upscalers.h), which gets this frame's colours,
  * distances and the motion the camera causes. One that cannot start is replaced by the program's own.
  * A frame without a composite (screens that are all menu): the next frame is drawn in the full size from its start.
@@ -95,6 +96,25 @@ static void tu_frame_end(void) {                       /* at the present */
 static void tu_resolve(VTex *lo, VTex *dlo, VTex *hi);
 /* Where a game's shaders have the camera: the size of a vertex stage's parameter buffer, the view (3 rows of 4) and the view-projection (4 rows). */
 static const struct { int size, view, vp; } k_cam[] = {{2496, 0, 48}, {576, 0, 96}, {1024, 144, 0}};      /* Tomodachi Life; Super Mario 3D World; Miitopia */
+/* Unity (Super Mario RPG): a buffer that is the view-projection alone, by columns, its z from w (near) to 0 (far). Kept as the others are: z from
+ * -w to w, near to far; the shaders turn the distances round (pc.j.w). */
+#define TU_UNITY 9
+static int tu_camera_unity(const Range *r) {
+    float c[16], m[16];
+    if (!r->addr || r->size != 64) return 0;
+    memcpy(c, P(r->addr), sizeof c);
+    for (int i = 0; i < 16; i++) m[i] = c[(i & 3) * 4 + (i >> 2)];
+#define DOT3(a, b) (m[a] * m[b] + m[a + 1] * m[b + 1] + m[a + 2] * m[b + 2])
+    const float sx = sqrtf(DOT3(0, 0)), sy = sqrtf(DOT3(4, 4)), a = DOT3(8, 12), b = m[11] - a * m[15];      /* z = a * w + b */
+    if (!(fabsf(DOT3(12, 12) - 1) < 1e-2f) || !(sx > .05f) || !(sy > .05f) || !(fabsf(DOT3(0, 12)) < 1e-2f * sx) || !(fabsf(DOT3(4, 12)) < 1e-2f * sy) || !(fabsf(DOT3(0, 4)) < 1e-2f * sx * sy)) return 0;
+#undef DOT3
+    for (int i = 0; i < 3; i++) if (!(fabsf(m[8 + i] - a * m[12 + i]) < 1e-4f)) return 0;
+    if (!(a < 0) || !(a > -.5f) || !(b > 0)) return 0;
+    for (int i = 0; i < 4; i++) m[8 + i] = m[12 + i] - 2 * m[8 + i];
+    memcpy(TU.vp, m, sizeof TU.vp);
+    TU.znear = b / (1 - a); TU.zfar = -b / a; TU.fovy = 2 * atanf(1 / sy);
+    return TU_UNITY;
+}
 static int tu_camera(const Range *r) {
     for (int k = 0; k < (int)(sizeof k_cam / sizeof k_cam[0]); k++) {
         float v[12], m[16];
@@ -133,7 +153,7 @@ static void tu_draw(int count, const VStage *fs) {
     if (!TU.os) tu_out();
     if (!TU.composites && tu_class(d) && !(d->b.format == 0)) {
         if (R.ds & 3) {
-            if (!TU.have_cam) for (int u = 0; u < 3 && !TU.have_cam; u++) if ((k = tu_camera(&R.ubo[0][u]))) { TU.layout = k; TU.have_cam = 1; TU.depth = d; }
+            if (!TU.have_cam) for (int u = 0; u < 8 && !TU.have_cam; u++) if ((k = u < 3 ? tu_camera(&R.ubo[0][u]) : 0) || (k = tu_camera_unity(&R.ubo[0][u]))) { TU.layout = k; TU.have_cam = 1; TU.depth = d; }
             jit = !TU.native && TU.have_cam && d == TU.depth && count > 4;
             if (TU.layout > 1 && TU.have_cam && d == TU.depth && c && c->b.format == 0x3f && tu_class(c)) TU.world = c;
         } else if (TU.layout == 1 && TU.have_cam && c && count <= 4 && R.ncol == 1 && c->b.format == 0x3f && tu_class(c)) {
@@ -152,7 +172,7 @@ static struct { int state; VkDescriptorSetLayout dl; VkPipelineLayout pl; VkPipe
 static const char k_temporal[] =
 "#version 450\n"
 "layout(local_size_x = 8, local_size_y = 8) in;\n"
-"layout(push_constant) uniform P { mat4 m; vec4 lo, hi, j; } pc;\n"      /* m: where a point of this picture was in the last; lo, hi: sizes and 1 / sizes; j: the shift, history there, - */
+"layout(push_constant) uniform P { mat4 m; vec4 lo, hi, j, k; } pc;\n"      /* m: where a point of this picture was in the last; lo, hi: sizes and 1 / sizes; j: the shift, history there, distances from 1 (near) to 0; k: the last frame's shift */
 "layout(binding = 0) uniform sampler2D col;\n"
 "layout(binding = 1) uniform sampler2D dep;\n"
 "layout(binding = 2) uniform sampler2D his;\n"
@@ -170,14 +190,14 @@ static const char k_temporal[] =
 "  float w = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y; return max(s / w, vec4(0.0)); }\n"
 "void main() { ivec2 g = ivec2(gl_GlobalInvocationID.xy); if (any(greaterThanEqual(g, imageSize(dst)))) return;\n"
 "  vec2 uv = (vec2(g) + 0.5) * pc.hi.zw, s = uv * pc.lo.xy + pc.j.xy; ivec2 c = clamp(ivec2(floor(s)), ivec2(1), ivec2(pc.lo.xy) - 2);\n"
-"  float r = pc.hi.x * pc.lo.z, ws = 0.0, near = 1.0, conf = 0.0; vec3 sum = vec3(0.0), m1 = vec3(0.0), m2 = vec3(0.0), lo = vec3(9.0), hi = vec3(-9.0);\n"
+"  float r = pc.hi.x * pc.lo.z, ws = 0.0, near = 1.0, conf = 0.0, moved = 0.0; vec3 sum = vec3(0.0), m1 = vec3(0.0), m2 = vec3(0.0), lo = vec3(9.0), hi = vec3(-9.0);\n"
 "  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { ivec2 q = c + ivec2(x, y); vec3 k = yc(tm(max(texelFetch(col, q, 0).rgb, vec3(0.0))));\n"
 "    vec2 d = vec2(q) + 0.5 - s; float d2 = dot(d, d), w = exp(-2.3 * d2); sum += k * w; ws += w; m1 += k; m2 += k * k; lo = min(lo, k); hi = max(hi, k);\n"
-"    conf = max(conf, exp(-1.2 * d2 * r * r)); near = min(near, texelFetch(dep, q, 0).r); }\n"
+"    conf = max(conf, exp(-1.2 * d2 * r * r)); float z = texelFetch(dep, q, 0).r; if (z < 0.0) { moved = 1.0; z = -1.0 - z; } near = min(near, z); }\n"
 "  vec3 cur = clamp(sum / max(ws, 1e-5), lo, hi);\n"
 "  vec4 p = pc.m * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, near * 2.0 - 1.0, 1.0); vec2 pu = vec2(p.x, -p.y) / p.w * 0.5 + 0.5;\n"
 "  float n = 0.0; vec3 o = cur;\n"
-"  if (pc.j.z > 0.5 && p.w > 0.0 && all(greaterThan(pu, vec2(0.0))) && all(lessThan(pu, vec2(1.0)))) {\n"
+"  if (pc.j.z > 0.5 && moved < 0.5 && p.w > 0.0 && all(greaterThan(pu, vec2(0.0))) && all(lessThan(pu, vec2(1.0)))) {\n"
 "    vec4 h = hist(pu); vec3 hy = yc(h.rgb); m1 /= 9.0; vec3 sd = sqrt(max(m2 / 9.0 - m1 * m1, vec3(0.0)));\n"
 "    vec3 a = max(lo, m1 - 1.5 * sd), b = min(hi, m1 + 1.5 * sd), hc = clamp(hy, min(a, cur), max(b, cur));\n"
 "    float off = length(hy - hc), mv = length((uv - pu) * pc.hi.xy); n = h.a * 64.0 * exp(-off * 12.0); n = min(n, mix(32.0, 10.0, clamp(mv / 12.0, 0.0, 1.0)));\n"
@@ -187,22 +207,30 @@ static const char k_temporal[] =
 static const char k_temporal_out[] =
 "#version 450\n"
 "layout(local_size_x = 8, local_size_y = 8) in;\n"
-"layout(push_constant) uniform P { mat4 m; vec4 lo, hi, j; } pc;\n"
+"layout(push_constant) uniform P { mat4 m; vec4 lo, hi, j, k; } pc;\n"
 "layout(binding = 0) uniform sampler2D col;\n"
 "layout(binding = 3, rgba16f) uniform writeonly image2D dst;\n"
 "void main() { ivec2 g = ivec2(gl_GlobalInvocationID.xy); if (any(greaterThanEqual(g, imageSize(dst)))) return; vec3 c = texelFetch(col, g, 0).rgb;\n"
 "  imageStore(dst, g, vec4(c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-3), 1.0)); }\n";
 static VkPipeline g_tr_out; static PImg g_tr_tmp;
-/* what the other upscalers are given, at the drawn size: 0 the colours, 1 the distances, 2 the motion (to where the point was, in pixels) */
-#define PREP(out, main) "#version 450\nlayout(local_size_x = 8, local_size_y = 8) in;\nlayout(push_constant) uniform P { mat4 m; vec4 lo, hi, j; } pc;\n" \
-"layout(binding = 0) uniform sampler2D col;\nlayout(binding = 1) uniform sampler2D dep;\nlayout(binding = 3, " out ") uniform writeonly image2D dst;\n" \
+/* what the other upscalers are given, at the drawn size: 0 the colours, 1 the distances, 2 the motion (to where the point was, in pixels), 3 where
+ * something moved by itself; 4: the distances, -1 - d where something moved, for our own. 3 and 4 read 1's pictures of this frame and the last. */
+#define MOVED "  float d = texelFetch(dep, g, 0).r, mv = 0.0; vec2 uv = (vec2(g) + 0.5 - pc.j.xy) * pc.lo.zw; vec4 p = pc.m * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d * 2.0 - 1.0, 1.0);\n" \
+"  vec2 pu = vec2(p.x, -p.y) / p.w * 0.5 + 0.5; if (pc.j.z > 0.5 && p.w > 0.0 && all(greaterThan(pu, vec2(0.0))) && all(lessThan(pu, vec2(1.0)))) {\n" \
+"    ivec2 c = ivec2(floor(pu * pc.lo.xy + pc.k.xy)); float a = 0.5 - p.z / p.w * 0.5, lo = 9.0, hi = 0.0;\n"      /* 1 - distance: about near / metres, so a ratio */ \
+"    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { float z = 1.0 - texelFetch(his, clamp(c + ivec2(x, y), ivec2(0), ivec2(pc.lo.xy) - 1), 0).r; lo = min(lo, z); hi = max(hi, z); }\n" \
+"    if (a < lo * 0.997 - 3e-7 || a > hi * 1.003 + 3e-7) mv = 1.0; }\n"
+#define PREP(out, main) "#version 450\nlayout(local_size_x = 8, local_size_y = 8) in;\nlayout(push_constant) uniform P { mat4 m; vec4 lo, hi, j, k; } pc;\n" \
+"layout(binding = 0) uniform sampler2D col;\nlayout(binding = 1) uniform sampler2D dep;\nlayout(binding = 2) uniform sampler2D his;\nlayout(binding = 3, " out ") uniform writeonly image2D dst;\n" \
 "void main() { ivec2 g = ivec2(gl_GlobalInvocationID.xy); if (any(greaterThanEqual(g, imageSize(dst)))) return;\n" main " }\n"
-static const char *const k_prep[3] = {
+static const char *const k_prep[5] = {
     PREP("rgba16f", "  vec3 c = texelFetch(col, g, 0).rgb; imageStore(dst, g, vec4(clamp(c, vec3(0.0), vec3(60000.0)), 1.0));"),
-    PREP("r32f", "  imageStore(dst, g, vec4(texelFetch(dep, g, 0).r));"),
-    PREP("rg16f", "  vec2 uv = (vec2(g) + 0.5 - pc.j.xy) * pc.lo.zw; vec4 p = pc.m * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, texelFetch(dep, g, 0).r * 2.0 - 1.0, 1.0);\n"
-         "  vec2 v = pc.j.z > 0.5 && p.w > 0.0 ? (vec2(p.x, -p.y) / p.w * 0.5 + 0.5 - uv) * pc.lo.xy : vec2(0.0); imageStore(dst, g, vec4(clamp(v, vec2(-16000.0), vec2(16000.0)), 0.0, 0.0));")};
+    PREP("r32f", "  imageStore(dst, g, vec4(abs(pc.j.w - texelFetch(dep, g, 0).r)));"),
+    PREP("rg16f", "  vec2 uv = (vec2(g) + 0.5 - pc.j.xy) * pc.lo.zw; vec4 p = pc.m * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, abs(pc.j.w - texelFetch(dep, g, 0).r) * 2.0 - 1.0, 1.0);\n"
+         "  vec2 v = pc.j.z > 0.5 && p.w > 0.0 ? (vec2(p.x, -p.y) / p.w * 0.5 + 0.5 - uv) * pc.lo.xy : vec2(0.0); imageStore(dst, g, vec4(clamp(v, vec2(-16000.0), vec2(16000.0)), 0.0, 0.0));"),
+    PREP("r32f", MOVED "  imageStore(dst, g, vec4(mv * 0.9));"), PREP("r32f", MOVED "  imageStore(dst, g, vec4(mv > 0.5 ? -1.0 - d : d));")};
 static struct { const Upscaler *u; int state, w, h, ow, oh; VkPipeline pipe[3]; PImg in[3]; LONG64 last, frames; char why[160]; } UX;      /* state: 0 not tried, 1 in use, -1 not to be had */
+static struct { VkPipeline pipe[3]; PImg dep[2], mask; int cur; float jx, jy; } UM;      /* k_prep 1, 3, 4; the distances of this frame and the last, where something moved, the last shift */
 int nvn_vk_upscaler_offered(int kind) {                /* menu.cpp: shown on this system? */
 #ifdef _WIN32
     return 1;
@@ -228,7 +256,7 @@ static int tr_init(void) {
     if (TR.state) return TR.state > 0;
     TR.state = -1;
     if (!pp_init()) return 0;
-    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 112};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 128};
     VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO}; pi.setLayoutCount = 1; pi.pSetLayouts = &PP.dl; pi.pushConstantRangeCount = 1; pi.pPushConstantRanges = &pr;
     VKC(vkCreatePipelineLayout(V.device, &pi, NULL, &TR.pl));
     VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 96}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 32}};
@@ -238,7 +266,8 @@ static int tr_init(void) {
     VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO}; si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     VKC(vkCreateSampler(V.device, &si, NULL, &TR.nearest));
     TR.pipe = tr_pipe(k_temporal); g_tr_out = tr_pipe(k_temporal_out);
-    TR.state = TR.pipe && g_tr_out ? 1 : -1;
+    UM.pipe[0] = tr_pipe(k_prep[1]); UM.pipe[1] = tr_pipe(k_prep[3]); UM.pipe[2] = tr_pipe(k_prep[4]);
+    TR.state = TR.pipe && g_tr_out && UM.pipe[0] && UM.pipe[1] && UM.pipe[2] ? 1 : -1;
     return TR.state > 0;
 }
 static int inv4(const double a[16], double o[16]) {     /* Gauss-Jordan, rows */
@@ -255,7 +284,7 @@ static int inv4(const double a[16], double o[16]) {     /* Gauss-Jordan, rows */
     return 1;
 }
 static VkImageView tr_view(VTex *vt) { EView e; eview_of(vt->t, vt, NULL, &e); for (int i = 0; i < 4; i++) e.swz[i] = (uint8_t)(i + 2); e.nlvl = 1; e.dsmode = 0; return vt_view(vt, &e, DIM_2D, 0); }
-static void tr_run(VkPipeline p, VkImageView a, VkImageLayout la, VkImageView b, VkImageLayout lb, const PImg *h, const PImg *dst, const float pc[28]) {
+static void tr_run(VkPipeline p, VkImageView a, VkImageLayout la, VkImageView b, VkImageLayout lb, const PImg *h, const PImg *dst, const float pc[32]) {
     VkDescriptorSet set = TR.set[TR.iset++ % 32]; VkDescriptorImageInfo ii[4]; VkWriteDescriptorSet w[4]; memset(w, 0, sizeof w); memset(ii, 0, sizeof ii);
     ii[0].sampler = TR.nearest; ii[0].imageView = a; ii[0].imageLayout = la; ii[1].sampler = TR.nearest; ii[1].imageView = b; ii[1].imageLayout = lb;
     ii[2].sampler = PP.lin; ii[2].imageView = h->view; ii[2].imageLayout = VK_IMAGE_LAYOUT_GENERAL; ii[3].imageView = dst->view; ii[3].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -263,7 +292,7 @@ static void tr_run(VkPipeline p, VkImageView a, VkImageLayout la, VkImageView b,
     vkUpdateDescriptorSets(V.device, 4, w, 0, NULL);
     vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     vkCmdBindDescriptorSets(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, TR.pl, 0, 1, &set, 0, NULL);
-    vkCmdPushConstants(R.cmd, TR.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 112, pc);
+    vkCmdPushConstants(R.cmd, TR.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 128, pc);
     vkCmdDispatch(R.cmd, (uint32_t)(dst->w + 7) / 8, (uint32_t)(dst->h + 7) / 8, 1);
     pp_barrier(R.cmd);
 }
@@ -275,7 +304,7 @@ static void ux_off(const char *fmt) {
 static float g_ux_sign = 1;      /* SSBU_VK_SHIFT=-1, TEST ONLY: the shift told the wrong way round */
 static UpImage ux_img(const PImg *p) { UpImage m = {p->img, p->view, p->fmt, p->w, p->h}; return m; }
 /* the picture of hi's size in g_tr_tmp, by the chosen one; 0: make it ourselves */
-static int ux_run(VkImageView a, VkImageLayout la, VkImageView b, VkImageLayout lb, int w, int h, int ow, int oh, const float pc[28]) {
+static int ux_run(VkImageView a, VkImageLayout la, VkImageView b, VkImageLayout lb, int w, int h, int ow, int oh, const float pc[32]) {
     static const VkFormat fmt[3] = {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R16G16_SFLOAT};
     const int kind = tu_on();
     if (kind <= UP_TEMPORAL || UX.state < 0) return 0;
@@ -284,18 +313,19 @@ static int ux_run(VkImageView a, VkImageLayout la, VkImageView b, VkImageLayout 
         UpVulkan vk = {V.instance, V.gpu, V.device, (PFN_vkGetInstanceProcAddr)vkGetInstanceProcAddr, (PFN_vkGetDeviceProcAddr)vkGetDeviceProcAddr};
         if (getenv("SSBU_VK_SHIFT")) g_ux_sign = (float)atof(getenv("SSBU_VK_SHIFT"));
         UX.u = kind == UP_FSR4 ? up_fsr4() : kind == UP_DLSS ? up_dlss() : up_ffx(kind);
-        for (int i = 0; i < 3; i++) if (!UX.pipe[i] && !(UX.pipe[i] = tr_pipe(k_prep[i]))) { ux_off("a shader was not accepted"); return 0; }
+        for (int i = 0; i < 3; i += 2) if (!UX.pipe[i] && !(UX.pipe[i] = tr_pipe(k_prep[i]))) { ux_off("a shader was not accepted"); return 0; }
         if (!UX.u->open(&vk, w, h, ow, oh, UX.why, sizeof UX.why)) { ux_off(NULL); return 0; }
         UX.w = w; UX.h = h; UX.ow = ow; UX.oh = oh; UX.state = 1;
         printf("nvn_vk_temporal: %s in use: %dx%d to %dx%d\n", UX.u->name, w, h, ow, oh);
     }
-    for (int i = 0; i < 3; i++) pimg(R.cmd, &UX.in[i], fmt[i], w, h);
+    for (int i = 0; i < 3; i += 2) pimg(R.cmd, &UX.in[i], fmt[i], w, h);
     pp_barrier(R.cmd);
-    for (int i = 0; i < 3; i++) tr_run(UX.pipe[i], a, la, b, lb, &UX.in[i], &UX.in[i], pc);
+    for (int i = 0; i < 3; i += 2) tr_run(UX.pipe[i], a, la, b, lb, &UX.in[i], &UX.in[i], pc);
+    tr_run(UM.pipe[1], a, la, UM.dep[UM.cur].view, VK_IMAGE_LAYOUT_GENERAL, &UM.dep[UM.cur ^ 1], &UM.mask, pc);
     LARGE_INTEGER fq; LONG64 now = tk(); QueryPerformanceFrequency(&fq);
     float ms = UX.last ? (float)((double)(now - UX.last) * 1000.0 / (double)fq.QuadPart) : 16.7f; UX.last = now;
     UpFrame f; memset(&f, 0, sizeof f);
-    f.cmd = R.cmd; f.color = ux_img(&UX.in[0]); f.depth = ux_img(&UX.in[1]); f.motion = ux_img(&UX.in[2]); f.out = ux_img(&g_tr_tmp);
+    f.cmd = R.cmd; f.color = ux_img(&UX.in[0]); f.depth = ux_img(&UM.dep[UM.cur]); f.motion = ux_img(&UX.in[2]); f.moved = ux_img(&UM.mask); f.out = ux_img(&g_tr_tmp);
     f.shift_x = TU.jx * g_ux_sign; f.shift_y = TU.jy * g_ux_sign; f.znear = TU.znear; f.zfar = TU.zfar; f.fovy = TU.fovy; f.ms = ms < 1 ? 1 : ms > 100 ? 100 : ms; f.reset = pc[26] < 0.5f;
     const int ok = UX.u->run(&f);
     R.pipe_bound = NULL; R.dyn_dirty = 1;
@@ -307,21 +337,26 @@ static int ux_run(VkImageView a, VkImageLayout la, VkImageView b, VkImageLayout 
 static void tu_resolve(VTex *lo, VTex *dlo, VTex *hi) {
     pass_end();
     if (!tr_init()) { if (hi != lo) tu_blit(lo, hi); return; }
-    float pc[28]; double vp[16], iv[16];
+    float pc[32]; double vp[16], iv[16];
     memset(pc, 0, sizeof pc);
     for (int i = 0; i < 16; i++) vp[i] = TU.vp[i];
     int ok = TU.have_prev && inv4(vp, iv);
     if (ok) for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) { double s = 0; for (int k = 0; k < 4; k++) s += (double)TU.prev[r * 4 + k] * iv[k * 4 + c]; pc[c * 4 + r] = (float)s; }
     pc[16] = (float)lo->w; pc[17] = (float)lo->h; pc[18] = 1.0f / pc[16]; pc[19] = 1.0f / pc[17]; pc[20] = (float)hi->w; pc[21] = (float)hi->h; pc[22] = 1.0f / pc[20]; pc[23] = 1.0f / pc[21];
-    pc[24] = TU.jx; pc[25] = TU.jy; pc[26] = (float)ok;
+    pc[24] = TU.jx; pc[25] = TU.jy; pc[26] = (float)ok; pc[27] = TU.layout == TU_UNITY;
     vt_layout(lo, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(dlo, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     VkImageView a = tr_view(lo), b = tr_view(dlo);
     cmd_begin();
     PImg *h = &TR.hist[TR.cur], *o = &TR.hist[TR.cur ^ 1];
     pimg(R.cmd, h, VK_FORMAT_R16G16B16A16_SFLOAT, hi->w, hi->h); pimg(R.cmd, o, VK_FORMAT_R16G16B16A16_SFLOAT, hi->w, hi->h); pimg(R.cmd, &g_tr_tmp, VK_FORMAT_R16G16B16A16_SFLOAT, hi->w, hi->h);
+    for (int i = 0; i < 2; i++) pimg(R.cmd, &UM.dep[i], VK_FORMAT_R32_SFLOAT, lo->w, lo->h);
+    pimg(R.cmd, &UM.mask, VK_FORMAT_R32_SFLOAT, lo->w, lo->h);
     pp_barrier(R.cmd);
+    pc[28] = UM.jx; pc[29] = UM.jy; UM.jx = TU.jx; UM.jy = TU.jy; UM.cur ^= 1;
+    tr_run(UM.pipe[0], a, lo->layout, b, dlo->layout, h, &UM.dep[UM.cur], pc);
     if (!ux_run(a, lo->layout, b, dlo->layout, lo->w, lo->h, hi->w, hi->h, pc)) {
-        tr_run(TR.pipe, a, lo->layout, b, dlo->layout, h, o, pc);
+        tr_run(UM.pipe[2], a, lo->layout, UM.dep[UM.cur].view, VK_IMAGE_LAYOUT_GENERAL, &UM.dep[UM.cur ^ 1], &UM.mask, pc);
+        tr_run(TR.pipe, a, lo->layout, UM.mask.view, VK_IMAGE_LAYOUT_GENERAL, h, o, pc);
         tr_run(g_tr_out, o->view, VK_IMAGE_LAYOUT_GENERAL, b, dlo->layout, h, &g_tr_tmp, pc);
         TR.cur ^= 1;
     }
@@ -336,8 +371,8 @@ static void tr_shutdown(void) {
     if (!TU.frames && !TR.state) return;
     printf("nvn_vk_temporal: %lld pictures made from several frames, %lld frames drawn in the full size (menus)\n", (long long)TU.frames, (long long)TU.skipped);
     if (UX.state > 0) { UX.u->close(); printf("nvn_vk_temporal: %s: %lld pictures\n", UX.u->name, (long long)UX.frames); }
-    for (int i = 0; i < 3; i++) if (UX.pipe[i]) vkDestroyPipeline(V.device, UX.pipe[i], NULL);
-    for (int i = 0; i < 6; i++) { PImg *p = i < 2 ? &TR.hist[i] : i == 2 ? &g_tr_tmp : &UX.in[i - 3]; if (p->img) { vkDestroyImageView(V.device, p->view, NULL); vkDestroyImage(V.device, p->img, NULL); vmem_free(p->mem); } }
+    for (int i = 0; i < 3; i++) { if (UX.pipe[i]) vkDestroyPipeline(V.device, UX.pipe[i], NULL); if (UM.pipe[i]) vkDestroyPipeline(V.device, UM.pipe[i], NULL); }
+    for (int i = 0; i < 9; i++) { PImg *p = i < 2 ? &TR.hist[i] : i == 2 ? &g_tr_tmp : i < 6 ? &UX.in[i - 3] : i < 8 ? &UM.dep[i - 6] : &UM.mask; if (p->img) { vkDestroyImageView(V.device, p->view, NULL); vkDestroyImage(V.device, p->img, NULL); vmem_free(p->mem); } }
     if (TR.pipe) vkDestroyPipeline(V.device, TR.pipe, NULL); if (g_tr_out) vkDestroyPipeline(V.device, g_tr_out, NULL);
     if (TR.nearest) vkDestroySampler(V.device, TR.nearest, NULL); if (TR.pool) vkDestroyDescriptorPool(V.device, TR.pool, NULL); if (TR.pl) vkDestroyPipelineLayout(V.device, TR.pl, NULL);
 }

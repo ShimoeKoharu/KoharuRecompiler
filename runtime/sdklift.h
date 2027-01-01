@@ -60,5 +60,8 @@ void sdk_longjmp(Ctx *c);                 /* x0 = guest jmp_buf, w1 = value; doe
 SdkJmpRec *sdk_longjmp_target(Ctx *c);    /* the record a guest longjmp (x0 = jmp_buf, w1 = value) goes to; traps if none */
 #endif
 #define SDK_SETJMP(c) do { SdkJmpRec *j_ = sdk_jmp_record(c); if (setjmp(j_->host)) sdk_jmp_restore((c), j_); else (c)->x[0] = 0; } while (0)
+/* the same for a game's own code (recomp.py call): a longjmp may leave host handlers the guest was called from */
+#define GAME_SETJMP(c) do { SDK_SETJMP(c); (c)->in_import = NULL; } while (0)
+#define GAME_LONGJMP(c) sdk_longjmp(c)
 
 #endif

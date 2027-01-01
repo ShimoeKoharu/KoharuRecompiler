@@ -257,6 +257,7 @@ int nnaudio_default_volume(void) {
     return percent < 0 ? 0 : percent > 100 ? 100 : percent;
 }
 
+static int g_grant6 = -1;                                  /* the sound library insists on the channels it asked for (CRI, Super Mario RPG): convert() mixes them down */
 static void audio_OpenDefaultAudioOut(Ctx *c) {       /* (AudioOut *, nn::os::SystemEvent *, const AudioOutParameter &) -> Result */
     unsigned want_rate = rd32(A2), want_channels = rd16(A2 + 4);
     EnterCriticalSection(&g_lock);
@@ -264,7 +265,8 @@ static void audio_OpenDefaultAudioOut(Ctx *c) {       /* (AudioOut *, nn::os::Sy
     g_event = A1;
     g_rate = want_rate ? (int)want_rate : 48000;
     const char *env = getenv("SSBU_AUDIO_CHANNELS");
-    g_channels = want_channels == 6 && env && atoi(env) == 6 ? 6 : 2;
+    if (g_grant6 < 0) g_grant6 = import_data("_ZN2nn5audio19OpenDefaultAudioOutEPNS0_8AudioOutERKNS0_17AudioOutParameterE") != 0;      /* a Unity game */
+    g_channels = want_channels == 6 && (g_grant6 || (env && atoi(env) == 6)) ? 6 : 2;
     g_head = g_tail = g_rel_head = g_rel_tail = 0;
     g_frames_submitted = 0;
     g_started = 0;
@@ -304,6 +306,15 @@ static void audio_OpenDefaultAudioOut(Ctx *c) {       /* (AudioOut *, nn::os::Sy
            want_rate, want_channels, g_rate, g_channels, g_wave ? "waveOut device open" : "no host device");
     RET(0);
 }
+
+/* Unity's forms (Super Mario RPG): no event, the state, and the size set on a buffer. */
+static void audio_OpenDefaultAudioOut2(Ctx *c) {      /* (AudioOut *, const AudioOutParameter &) -> Result */
+    static uint64_t no_event[16];
+    A2 = A1; A1 = (uint64_t)(uintptr_t)no_event;
+    audio_OpenDefaultAudioOut(c);
+}
+static void audio_GetAudioOutState(Ctx *c) { RET(g_open && g_started ? 0 : 1); }      /* AudioOutState_Started, _Stopped */
+static void audio_GetAudioOutBufferDataSize(Ctx *c) { RET(rd64(A0 + BUF_SIZE)); }
 
 static void audio_GetAudioOutChannelCount(Ctx *c) { RET(g_channels); }
 static void audio_GetAudioOutSampleRate(Ctx *c) { RET(g_rate); }
@@ -701,12 +712,102 @@ static void opus_constructor(Ctx *c) {                /* HardwareOpusDecoder(int
     wr64(A0 + OBJ_RATE, 0);
 }
 
+/* ---------------------------------------------------------------- nn::codec::HardwareOpusMultiStreamDecoder (CRI, Super Mario RPG)
+ * [sdk] _ZTVN2nn5codec30HardwareOpusMultiStreamDecoderE: 12 entries; the object is 0x48 bytes, its option at +0x40. */
+#define MS_STREAMS 0x18
+#define MS_COUPLED 0x1c
+#define MS_MAPPING 0x20                               /* up to 16 bytes */
+static uint64_t g_ms_vtable[12];
+static int (*p_ms_get_size)(int streams, int coupled);
+static int (*p_ms_init)(void *st, int rate, int channels, int streams, int coupled, const unsigned char *mapping);
+static int (*p_ms_decode)(void *st, const unsigned char *data, int len, int16_t *pcm, int frame_size, int fec);
+static void ms_load(void) {
+    opus_load();
+    if (!g_opus_dll || p_ms_decode) return;
+    p_ms_get_size = (int (*)(int, int))GetProcAddress(g_opus_dll, "opus_multistream_decoder_get_size");
+    p_ms_init = (int (*)(void *, int, int, int, int, const unsigned char *))GetProcAddress(g_opus_dll, "opus_multistream_decoder_init");
+    p_ms_decode = (int (*)(void *, const unsigned char *, int, int16_t *, int, int))GetProcAddress(g_opus_dll, "opus_multistream_decode");
+}
+static uint64_t ms_size(int streams, int coupled) {
+    ms_load();
+    int z = p_ms_get_size ? p_ms_get_size(streams, coupled) : 0;
+    return ((uint64_t)(z > 0 ? z : 0) + 0x1fff) & ~(uint64_t)0xfff;
+}
+static void ms_work_size(Ctx *c) { RET(ms_size((int)A2, (int)A3)); }              /* (rate, channels, streams, coupled, option) */
+static void ms_GetWorkBufferSize(Ctx *c) { RET(ms_size((int)A3, (int)A4)); }      /* (this, rate, channels, streams, coupled) */
+static void ms_Initialize(Ctx *c) {                   /* (this, rate, channels, streams, coupled, mapping, buffer, size) -> 0 ok */
+    uint64_t self = A0, buf = A6, map = A5;
+    int rate = (int)A1, ch = (int)A2, st = (int)A3, cp = (int)A4, ok = 0;
+    ms_load();
+    wr32(self + OBJ_RATE, (uint32_t)rate); wr32(self + OBJ_CHANNELS, (uint32_t)ch); wr32(self + MS_STREAMS, (uint32_t)st); wr32(self + MS_COUPLED, (uint32_t)cp);
+    wr64(self + OBJ_STATE, 0);
+    for (int i = 0; i < 16; i++) wr8(self + MS_MAPPING + (uint64_t)i, map && i < ch ? rd8(map + (uint64_t)i) : 255);
+    if (p_ms_init && p_ms_get_size && buf && ch > 0 && ch <= 16) {
+        int z = p_ms_get_size(st, cp);
+        if (z > 0 && (uint64_t)z <= c->x[7]) ok = p_ms_init((void *)(uintptr_t)(buf), rate, ch, st, cp, (void *)(uintptr_t)(self + MS_MAPPING)) == 0;
+        if (ok) wr64(self + OBJ_STATE, buf);
+    }
+    static int nlog;
+    if (nlog++ < 8 || !ok) printf("nn::codec: HardwareOpusMultiStreamDecoder::Initialize(%d Hz, %d channels, %d streams, %d of them stereo): %s\n", rate, ch, st, cp, ok ? "libopus decoder ready" : "no decoder, output will be silence");
+    RET(0);
+}
+static void ms_GetTotalStreamCount(Ctx *c) { RET(rd32(A0 + MS_STREAMS)); }
+static void ms_GetStereoStreamCount(Ctx *c) { RET(rd32(A0 + MS_COUPLED)); }
+static void ms_Reset(Ctx *c) {
+    uint64_t st = rd64(A0 + OBJ_STATE);
+    if (st) p_ms_init((void *)(uintptr_t)(st), (int)rd32(A0 + OBJ_RATE), (int)rd32(A0 + OBJ_CHANNELS), (int)rd32(A0 + MS_STREAMS), (int)rd32(A0 + MS_COUPLED), (void *)(uintptr_t)(A0 + MS_MAPPING));
+}
+static void ms_DecodeInterleaved(Ctx *c) {            /* as opus_DecodeInterleaved: packets with the 8-byte header */
+    uint64_t self = A0, in = A5, in_size = A6, st = rd64(self + OBJ_STATE);
+    int ch = (int)rd32(self + OBJ_CHANNELS), rate = (int)rd32(self + OBJ_RATE), frames;
+    if (ch < 1) ch = 1;
+    int room = (int)(A4 / (2u * (unsigned)ch));
+    uint32_t len = in_size >= OPUS_HEADER ? be32(in) : 0;
+    if (in_size < OPUS_HEADER || (uint64_t)len + OPUS_HEADER > in_size) { InterlockedIncrement64(&g_opus_errors); RET(6); return; }
+    if (room > OPUS_MAX_FRAMES) room = OPUS_MAX_FRAMES;
+    if (st) {
+        frames = p_ms_decode((void *)(uintptr_t)(st), (void *)(uintptr_t)(in + OPUS_HEADER), (int)len, (void *)(uintptr_t)(A3), room, 0);
+        if (frames < 0) {
+            if (InterlockedIncrement64(&g_opus_errors) <= 5) printf("nn::codec: opus_multistream_decode error %d (packet of %u bytes)\n", frames, len);
+            RET(6);
+            return;
+        }
+    } else { frames = rate / 50 < room ? rate / 50 : room; memset((void *)(uintptr_t)(A3), 0, (size_t)frames * 2 * (unsigned)ch); }
+    wr64(A1, (uint64_t)len + OPUS_HEADER);
+    wr32(A2, (uint32_t)frames);
+    InterlockedAdd64(&g_opus_frames, frames);
+    InterlockedIncrement64(&g_opus_packets);
+    RET(0);
+}
+static void ms_deleting_destructor(Ctx *c) { opus_deleting_destructor(c); }
+static void ms_constructor(Ctx *c) {                  /* HardwareOpusMultiStreamDecoder(int option) */
+    static const struct { ImportFn fn; const char *name; } v[12] = {
+        {opus_destructor, "HardwareOpusMultiStreamDecoder::destructor"}, {ms_deleting_destructor, "HardwareOpusMultiStreamDecoder::deleting destructor"},
+        {ms_GetWorkBufferSize, "HardwareOpusMultiStreamDecoder::GetWorkBufferSize"}, {opus_IsInitialized, "HardwareOpusMultiStreamDecoder::IsInitialized"},
+        {ms_Initialize, "HardwareOpusMultiStreamDecoder::Initialize"}, {opus_Finalize, "HardwareOpusMultiStreamDecoder::Finalize"},
+        {opus_GetSampleRate, "HardwareOpusMultiStreamDecoder::GetSampleRate"}, {opus_GetChannelCount, "HardwareOpusMultiStreamDecoder::GetChannelCount"},
+        {ms_GetTotalStreamCount, "HardwareOpusMultiStreamDecoder::GetTotalStreamCount"}, {ms_GetStereoStreamCount, "HardwareOpusMultiStreamDecoder::GetStereoStreamCount"},
+        {ms_Reset, "HardwareOpusMultiStreamDecoder::Reset"}, {ms_DecodeInterleaved, "HardwareOpusMultiStreamDecoder::DecodeInterleaved"}};
+    EnterCriticalSection(&g_lock);
+    for (int i = 11; i >= 0; i--) if (!g_ms_vtable[i]) g_ms_vtable[i] = hostfn_address(v[i].name, v[i].fn);
+    LeaveCriticalSection(&g_lock);
+    wr64(A0 + OBJ_VTABLE, (uint64_t)(uintptr_t)g_ms_vtable);
+    wr64(A0 + OBJ_STATE, 0); wr64(A0 + OBJ_RATE, 0); wr64(A0 + MS_STREAMS, 0); wr32(A0 + 0x40, (uint32_t)A1);
+}
+static void ms_processing_time(Ctx *c) { RET(0); }
+
 /* ---------------------------------------------------------------- registration */
 #define AU(n) "_ZN2nn5audio" n
 static const ImportDef audio_imports[] = {
     {AU("27InitializeAudioOutParameterEPNS0_17AudioOutParameterE"), audio_InitializeAudioOutParameter},
     {AU("19OpenDefaultAudioOutEPNS0_8AudioOutEPNS_2os11SystemEventERKNS0_17AudioOutParameterE"), audio_OpenDefaultAudioOut},
+    {AU("19OpenDefaultAudioOutEPNS0_8AudioOutERKNS0_17AudioOutParameterE"), audio_OpenDefaultAudioOut2},
+    {AU("16GetAudioOutStateEPKNS0_8AudioOutE"), audio_GetAudioOutState},
+    {AU("25GetAudioOutBufferDataSizeEPKNS0_14AudioOutBufferE"), audio_GetAudioOutBufferDataSize},
     {AU("23GetAudioOutChannelCountEPKNS0_8AudioOutE"), audio_GetAudioOutChannelCount},
+    {"_ZN2nn5codec30HardwareOpusMultiStreamDecoderC1Ei", ms_constructor}, {"_ZN2nn5codec30HardwareOpusMultiStreamDecoderD1Ev", opus_destructor},
+    {"_ZN2nn5codec47GetHardwareOpusMultiStreamDecoderWorkBufferSizeEiiiii", ms_work_size},
+    {"_ZN2nn5codec47GetHardwareOpusMultiStreamDecoderProcessingTimeEPKNS0_34HardwareOpusMultiStreamDecoderTypeE", ms_processing_time},
     {AU("21GetAudioOutSampleRateEPKNS0_8AudioOutE"), audio_GetAudioOutSampleRate},
     {AU("23GetAudioOutSampleFormatEPKNS0_8AudioOutE"), audio_GetAudioOutSampleFormat},
     {AU("21SetAudioOutBufferInfoEPNS0_14AudioOutBufferEPvmm"), audio_SetAudioOutBufferInfo},

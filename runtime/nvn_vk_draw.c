@@ -293,6 +293,7 @@ static struct {
     Range ubo[6][16], ssbo[6][32], vbuf[32];
     uint64_t nvn_tex[6][32], c2[6][176];      /* c2: words 224.. = the draw's TEX.B candidates (bx_scan) */
     uint32_t tex_int[6], tex_sint[6];
+    uint64_t cmb_tex[6][32], sep_tex[6][128], sep_smp[6][32]; uint32_t sep_own[6]; uint8_t sep_dirty[6];      /* what the game bound; units that hold separate pairs (sep_apply) */
     uint32_t vattr[32]; int nattr;
     struct { uint32_t stride, divisor; } vstream[32];
     uint64_t ds; uint32_t chanmask, sample_mask;
@@ -953,10 +954,43 @@ static uint32_t g_fmt_hist[256];                   /* images made per NVN format
 static void bcd_add(VkBuffer src, const void *map, uint64_t off, int codec, VTex *vt, int level, int layer, int w, int h);
 static void bcd_flush(void);
 static int bcd_codec(int nf);
+/* TEST (TOMO_TEXDUMP=<folder>): every picture given to a texture's first level, as <n>_<w>x<h>_<format>.png */
+static void texdump(const Tex *t, const int *r, const void *data, int64_t row_stride, int rgba8) {
+    static const char *dir = (const char *)1; static int n;
+    if (dir == (const char *)1) dir = getenv("TOMO_TEXDUMP");
+    const TexFormat *f = dir ? tex_format(t->b.format) : NULL;
+    if (!f || f->kind || (r[3] == 1920 && r[4] == 1080) || r[3] < 16 || r[4] < 16) return;
+    if (rgba8) { char path[400]; snprintf(path, sizeof path, "%s/%04d_%dx%d_%s.png", dir, n++, r[3], r[4], f->name); tex_write_png(path, data, r[3], r[4]); return; }
+    size_t wb = (size_t)((r[3] + f->bw - 1) / f->bw), hb = (size_t)((r[4] + f->bh - 1) / f->bh), rowb = wb * f->bpb;
+    uint8_t *lin = malloc(rowb * hb), *px = malloc((size_t)r[3] * (size_t)r[4] * 4);
+    for (size_t y = 0; lin && y < hb; y++) memcpy(lin + y * rowb, (const uint8_t *)data + y * (row_stride ? (size_t)row_stride : rowb), rowb);
+    char path[400]; snprintf(path, sizeof path, "%s/%04d_%dx%d_%s.png", dir, n++, r[3], r[4], f->name);
+    if (lin && px && (f->codec ? tex_decode_rgba8(t->b.format, lin, r[3], r[4], px) : tex_convert_rgba8(t->b.format, lin, r[3], r[4], px)) == 0) tex_write_png(path, px, r[3], r[4]);
+    free(lin); free(px);
+}
+/* keyunity.c: button icons that are a picture each (decoded here, so they pass through vt_put): kept in mind, and read from the
+ * game's memory again when the player's device changes. */
+int keyicon_make(uint8_t *px, int w, int h, int keys);
+int nnpad_glyph_style(void);
+static Tex *g_icon[96];
+static int g_icons;
+static const void *icon_look(Tex *t, int w, int h, const void *data, size_t size) {
+    static uint8_t *own; static size_t cap;
+    if (w != h || w < 28 || w > 128 || size < (size_t)w * (size_t)h * 4 || t->b.packaged) return data;
+    if (size > cap) { free(own); own = malloc(cap = size); if (!own) { cap = 0; return data; } }
+    memcpy(own, data, size);
+    int k = keyicon_make(own, w, h, nnpad_glyph_style() == 2), i = 0;
+    if (!k) return data;
+    while (i < g_icons && g_icon[i] != t && !g_icon[i]->dead) i++;
+    if (i < (int)(sizeof g_icon / sizeof g_icon[0])) { g_icon[i] = t; if (i == g_icons) g_icons++; }
+    return k == 2 ? own : data;
+}
+static void icons_again(void) { for (int i = 0; i < g_icons; i++) if (!g_icon[i]->dead) { g_icon[i]->uploaded = 0; g_icon[i]->dirty = 1; g_icon[i]->ww_hashed = 0; } }
 static void vt_put(Tex *t, int level, int layer, int w, int h, int d, const void *data, size_t size, int rgba8, int64_t row_stride) {
     VTex *vt = g_put_vt;
     uint8_t *tmp = NULL;
     if (level >= vt->levels) return;
+    if (!level && !layer) { int r[6] = {0, 0, 0, w, h, 1}; texdump(t, r, data, row_stride, rgba8); if (rgba8) data = icon_look(t, w, h, data, size); }
     if (vt->decode == 2) {                         /* BC blocks for bc_decode.comp, in one piece of the ring (a wrap first decodes what is queued) */
         int codec = bcd_codec(t->b.format), bpb = codec == 1 || codec == 2 || codec == 5 || codec == 6 ? 8 : 16;
         if (vt->is3d || (uint32_t)layer >= (uint32_t)vt->layers) { if (vt->is3d) nvn_vk_missing("a 3D BC texture on a GPU without BC textures"); return; }
@@ -1622,7 +1656,7 @@ typedef struct VStage {
 } VStage;
 /* M4 (design section 5): what a stage needs to become a module again without the translator and glslang, in
  * ..\cache\vk\stage\<stage>_<hash of machine code, constants, variant, translator version>.st */
-#define MX_VK_VERSION 4u                           /* part of the stage hash: change it when mx_translate's Vulkan text changes */
+#define MX_VK_VERSION 5u                           /* part of the stage hash: change it when mx_translate's Vulkan text changes */
 typedef struct { uint32_t magic; int32_t stage, code_len; uint32_t key[4], fo; uint64_t spv; uint32_t cbufs, ssbos, ssbo_w, images, dep, tex_units, in_attr, out_attr; int32_t uses_alpha, nsmp; VSmp smp[64]; } StageRec;
 static CRITICAL_SECTION g_sh_lock;                 /* the stage and pipeline tables while the start-up workers run */
 static VkPipelineCache g_pcache;
@@ -2027,6 +2061,7 @@ static int is_projection(const float *m, int *cols) {      /* 1: perspective, 2:
     }
     return 0;
 }
+static Tex *g_dl_t[32]; static int g_dl_n;             /* TOMO_DRAWALL: the targets of the logged frame, saved as they are at its end (drawlog_save) */
 static void drawlog(int count) {
     static struct { const void *c, *d; int ds, n, verts, full; } L;
     Tex *c = R.ncol ? R.col[0].tex : NULL, *d = R.depth.tex;
@@ -2036,6 +2071,7 @@ static void drawlog(int count) {
         L.c = c; L.d = d; L.ds = ds; L.full = full; L.n = L.verts = 0;
         printf("drawlog: %d targets, %p %dx%d format 0x%x | depth %p %dx%d format 0x%x, test/write %d | viewport %g %g %g %g%s\n", R.ncol, (void *)c, c ? c->b.width : 0, c ? c->b.height : 0, c ? c->b.format : 0,
                (void *)d, d ? d->b.width : 0, d ? d->b.height : 0, d ? d->b.format : 0, ds, R.viewport[0], R.viewport[1], R.viewport[2], R.viewport[3], full ? " FULL-SCREEN?" : "");
+        if (getenv("TOMO_DRAWALL")) for (int i = -1; i < R.ncol; i++) { Tex *t = i < 0 ? d : R.col[i].tex; int k = 0; while (k < g_dl_n && g_dl_t[k] != t) k++; if (t && k == g_dl_n && k < 32) g_dl_t[g_dl_n++] = t; }
         for (int i = 1; i < R.ncol; i++) if (R.col[i].tex) printf("drawlog:     target %d: %p %dx%d format 0x%x\n", i, (void *)R.col[i].tex, R.col[i].tex->b.width, R.col[i].tex->b.height, R.col[i].tex->b.format);
         for (int st = 1; st < 2; st++) for (int u = 0; u < 32; u++) { Tex *t = NULL; View v; SamplerParams sp; if (R.nvn_tex[st][u] && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[st][u], &t, &v, &sp) & 1) && t && t->b.width >= 64 && (t->rt_tick || t->b.width == 1920)) printf("drawlog:     reads %d: %p %dx%d format 0x%x\n", u, (void *)t, t->b.width, t->b.height, t->b.format); }
         for (int u = 0; u < 15; u++) { const Range *r = &R.ubo[0][u]; if (!r->addr || r->size < 64) continue;
@@ -2043,6 +2079,37 @@ static void drawlog(int count) {
             for (uint64_t o = 0; o + 64 <= r->size && o < 8192; o += 16) { int cols; if (!is_projection(f + o / 4, &cols)) continue; const float *m = f + o / 4; printf("drawlog:     buffer %d (%llu bytes) +%llu: projection by %s: %g %g, %g %g, %g\n", u, (unsigned long long)r->size, (unsigned long long)o, cols ? "columns" : "rows", m[0], m[5], m[10], cols ? m[14] : m[11], cols ? m[11] : m[14]); } }
     }
     L.n++; L.verts += count;
+    static int all = -1; if (all < 0) all = getenv("TOMO_DRAWALL") != NULL;      /* every draw with its programs, targets and textures */
+    if (all) {
+        printf("drawall: programs #%d/#%d, %d vertices, blend %x mask %x, target %p depth %p:", R.prog[0] ? R.prog[0]->serial : 0, R.prog[1] ? R.prog[1]->serial : 0, count, (unsigned)R.blend_on, (unsigned)R.chanmask, (void *)c, (void *)d);
+        for (int u = 0; u < 32; u++) { Tex *t = NULL; View v; SamplerParams sp; if (R.nvn_tex[1][u] && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][u], &t, &v, &sp) & 1) && t) { printf(" %d=%p %dx%d/%x", u, (void *)t, t->b.width, t->b.height, t->b.format);
+            if (count <= 6) printf(" (target %d, %d levels, %d samples, swizzle %d%d%d%d, view set %x target %d swizzle %d%d%d%d format %x levels %d+%d layers %d+%d)", t->b.target, t->b.levels, t->b.samples, t->b.swz[0], t->b.swz[1], t->b.swz[2], t->b.swz[3],
+                v.set, v.target, v.swz[0], v.swz[1], v.swz[2], v.swz[3], v.format, v.lvl0, v.nlvl, v.lay0, v.nlay); } }
+        printf("\n");
+        if (count <= 6) {
+            printf("drawall:   ds %llx poly %u,%u,%u,%u viewport %g,%g,%g,%g(%d) scissor %d,%d,%d,%d(%d) depth range %g,%g clamp %d discard %d render off %d | attributes", (unsigned long long)R.ds, R.poly[0], R.poly[1], R.poly[2], R.poly[3], R.viewport[0], R.viewport[1], R.viewport[2],
+                   R.viewport[3], R.have_viewport, R.scissor[0], R.scissor[1], R.scissor[2], R.scissor[3], R.have_scissor, R.drange[0], R.drange[1], R.depth_clamp, R.rast_discard, R.render_off);
+            for (int i = 0; i < R.nattr && i < 16; i++) printf(" %x", (unsigned)R.vattr[i]);
+            printf(" | streams"); for (int i = 0; i < 4; i++) printf(" %llx/%x", (unsigned long long)R.vbuf[i].size, *(const uint32_t *)&R.vstream[i]);
+            printf("\n");
+        }
+        {   /* the first draw of every program: its vertex input and the head of its parameter buffers */
+            static int seen[64], ns; int id = R.prog[0] ? R.prog[0]->serial : 0, k = 0;
+            while (k < ns && seen[k] != id) k++;
+            if (k == ns && ns < 64) {
+                seen[ns++] = id;
+                printf("drawall: #%d depth state %llx, vertex textures", id, (unsigned long long)R.ds);
+                for (int u = 0; u < 32; u++) if (R.nvn_tex[0][u]) printf(" %d=%llx", u, (unsigned long long)R.nvn_tex[0][u]);
+                printf("\n");
+                for (int st = 0; st < 2; st++) for (int u = 0; u < 15; u++) { const Range *r = &R.ubo[st][u]; if (!r->addr || !r->size) continue;
+                    const float *f = (const float *)P(r->addr);
+                    printf("drawall: #%d stage %d buffer %d (%llu bytes):", id, st, u, (unsigned long long)r->size);
+                    for (uint64_t o = 0; o < r->size / 4 && o < 96; o++) printf("%s%g", o % 16 ? " " : "\n    ", f[o]);
+                    printf("\n"); }
+                for (int b = 0; b < 4; b++) if (R.vbuf[b].addr && R.vbuf[b].size >= 32) { const float *f = (const float *)P(R.vbuf[b].addr); printf("drawall: #%d vertices %d (%llu bytes):", id, b, (unsigned long long)R.vbuf[b].size); for (int o = 0; o < 24 && o * 4 < (int)R.vbuf[b].size; o++) printf(" %g", f[o]); printf("\n"); }
+            }
+        }
+    }
 }
 #undef TU_PART
 static int pass_begin(void) {
@@ -3256,6 +3323,46 @@ static int buf_ref(uint64_t addr, uint64_t size, uint64_t align, BufRef *b) {
     return 0;
 }
 static void compute_pipe_make(VStage *v);
+/* what the unit u of a stage holds: the handle, what TXQ reports and whether the shader must use an integer sampler */
+static void unit_bind(int stage, unsigned u, uint64_t h) {
+    uint32_t dims[4] = {0, 0, 0, 0};
+    int isint = 0;
+    Tex *t;
+    View v;
+    SamplerParams sp;
+    R.nvn_tex[stage][u] = h;
+    if (nvn_front_handle(R.tpool, R.spool, h, &t, &v, &sp) & 1) {      /* what TXQ reports, and whether the shader must use an integer sampler (resolve_handle's rules) */
+        int glevels = nvn_front_tex_levels(t), l0 = (v.set & 0x81) == 0x81 ? v.lvl0 : 0, nl = (v.set & 0x81) == 0x81 && v.nlvl > 0 ? v.nlvl : glevels - l0, is3d = t->b.target == 2;
+        int layers = (v.set & 0x82) == 0x82 && v.nlay > 0 ? v.nlay : nvn_front_tex_layers(t), nf = (v.set & 0x84) == 0x84 && v.format ? v.format : t->b.format, k = nf >= 0x6D ? nf - 0x6D : (nf - 1) % 12;
+        dims[0] = (uint32_t)lvl_(t->b.width, l0); dims[1] = (uint32_t)lvl_(t->b.height, l0);
+        dims[2] = is3d ? (uint32_t)lvl_(t->b.depth, l0) : (uint32_t)(t->b.target == 9 ? layers / 6 : layers);
+        dims[3] = (uint32_t)(nl > 0 ? nl : 1) | ((uint32_t)is3d << 16);
+        if (((nf >= 1 && nf <= 0x30) || (nf >= 0x6D && nf <= 0x78)) && (k == 2 || k == 3 || k == 7 || k == 8 || k == 10 || k == 11)) isint = k == 3 || k == 8 || k == 11 ? 2 : 1;
+        if (nf == 0x3E) isint = 1;
+    }
+    memcpy(&R.c2[stage][48 + 2 * u], dims, 16);
+    R.tex_int[stage] = (R.tex_int[stage] & ~(1u << u)) | ((uint32_t)(isint != 0) << u);
+    R.tex_sint[stage] = (R.tex_sint[stage] & ~(1u << u)) | ((uint32_t)(isint == 2) << u);
+}
+/* Separate textures and samplers: the pairs the stage's code uses (mx_sep_scan) go to the units the translator gave them. Done
+ * before the variant is chosen (integer formats are part of its key); the game's own bindings of those units come back after. */
+static void sep_apply(int s) {
+    Prog *p = R.prog[s];
+    Stage *st = p ? &p->st[s] : NULL;
+    if (st && !st->sep_n) { int n = st->code && st->code_len > 0 ? mx_sep_scan(st->code, st->code_len, s, st->sep) : 0; st->sep_n = n ? n : -1; }
+    if (!R.sep_own[s] && (!st || st->sep_n < 0)) return;
+    if (!R.sep_dirty[s]) return;
+    R.sep_dirty[s] = 0;
+    uint32_t own = 0;
+    if (st && st->sep_n > 0) for (unsigned u = 0; u < 32; u++) {
+        unsigned v = st->sep[u];
+        if (!v) continue;
+        own |= 1u << u;
+        unit_bind(s, u, R.sep_tex[s][v & 127] ? R.sep_tex[s][v & 127] | (v & MX_SEP_NOSMP ? 0 : R.sep_smp[s][v >> 8 & 31]) : 0);
+    }
+    for (unsigned u = 0; u < 32; u++) if ((R.sep_own[s] & ~own) >> u & 1) unit_bind(s, u, R.cmb_tex[s][u]);
+    R.sep_own[s] = own;
+}
 static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uint32_t gy, uint32_t gz);
 /* SSBU_VK_NODRAW=1 (tests): no draw or dispatch reaches the driver, so the game's logic runs at speed on a software driver, whose LLVM takes over an hour on some shaders. */
 static int vk_nodraw(void) { static int v = -1; if (v < 0) v = getenv("SSBU_VK_NODRAW") != NULL; return v; }
@@ -3267,6 +3374,7 @@ static void compute_dispatch(uint32_t gx, uint32_t gy, uint32_t gz) {
     if (!p) { if (nlog++ < 10) printf("nvn_vk: DispatchCompute with no compute program bound\n"); return; }
     Stage *st = &p->st[5];
     if (!st->code) { nvn_vk_missing("nvnCommandBufferDispatchCompute of a program that has no machine code (assembly text only)"); return; }
+    sep_apply(5);
     uint32_t key[4] = {0, 0, R.tex_int[5], R.tex_sint[5]};
     VStage *v = vstage_get(p, 5, key, 0);
     if (!v) { nvn_vk_missing("nvnCommandBufferDispatchCompute: the compute stage could not be translated or compiled (the log names the program)"); return; }
@@ -3514,6 +3622,7 @@ static int draw_prepare(unsigned prim) {
         if (nf == 0x6A) { ints |= 1u << i; sints |= 1u << i; }
         if (nf == 0x69 && vfmt_snorm_emu()) ints |= 1u << (16 + i);      /* fetched as R32_UINT, decoded by the vertex code */
     }
+    sep_apply(0); sep_apply(1);
     uint32_t key0[4] = {ints, sints, R.tex_int[0], R.tex_sint[0]}, key1[4] = {0, 0, R.tex_int[1], R.tex_sint[1]};
     int depth_only = !R.prog[1];
     /* fragment inputs the vertex code never writes are declared by a vertex variant of their own, left at (0, 0, 0, 1). Session 4:
@@ -3859,6 +3968,50 @@ static void copy_layout(const VTex *vt, const int *r, int64_t row_stride, int64_
                             r[3], r[4], L->nz, vt->bpb, (long long)row_stride, (long long)image_stride);
     }
 }
+/* keyunity.c: a row of button icons given as one picture. The game's texels are kept, and the row goes into the texture as keys
+ * while player 1 is on the keyboard; strips_sync (every frame) exchanges it when that changes. */
+int keystrip_find(const uint8_t *px, int w, int h);
+void keystrip_make(uint8_t *px, int w, int h);
+void keystrip_learn(const uint8_t *px, int w, int h);
+int nnpad_kb_serial(void);
+static struct { Tex *t; uint8_t *px; int w, h; } g_strip[8];
+static int g_strips, g_strip_style, g_strip_serial, g_strip_in;
+static void write_region(Tex *t, const View *vp, const int *r, const void *data, int64_t row_stride, int64_t image_stride);
+static void strip_put(int i) {
+    int r[6] = {0, 0, 0, g_strip[i].w, g_strip[i].h, 1};
+    size_t n = (size_t)r[3] * (size_t)r[4] * 4;
+    uint8_t *p = g_strip_style == 2 ? malloc(n) : NULL;
+    if (p) { memcpy(p, g_strip[i].px, n); keystrip_make(p, r[3], r[4]); }
+    g_strip_in = 1; write_region(g_strip[i].t, NULL, r, p ? p : g_strip[i].px, 0, 0); g_strip_in = 0;
+    free(p);
+}
+static int strip_note(Tex *t, const int *r, const void *data, int64_t row_stride) {      /* 1: such a row, written here */
+    if (g_strip_in || (t->b.format != 0x25 && t->b.format != 0x38) || r[0] || r[1] || r[3] != 12 * r[4] || r[3] != t->b.width || r[4] != t->b.height) return 0;
+    if (row_stride && row_stride != (int64_t)r[3] * 4) return 0;
+    if (!keystrip_find(data, r[3], r[4])) return 0;
+    int i = 0;
+    while (i < g_strips && g_strip[i].t != t && !g_strip[i].t->dead) i++;
+    if (i == (int)(sizeof g_strip / sizeof g_strip[0])) return 0;
+    if (i == g_strips) g_strips++; else free(g_strip[i].px);
+    size_t n = (size_t)r[3] * (size_t)r[4] * 4;
+    g_strip[i].t = t; g_strip[i].w = r[3]; g_strip[i].h = r[4]; g_strip[i].px = malloc(n);
+    if (!g_strip[i].px) { g_strips = i; return 0; }
+    memcpy(g_strip[i].px, data, n);
+    g_strip_style = nnpad_glyph_style() == 2 ? 2 : 0; g_strip_serial = nnpad_kb_serial();
+    strip_put(i);
+    keystrip_learn(g_strip[i].px, r[3], r[4]); icons_again();
+    printf("keyunity: a row of button icons, %dx%d: %s\n", r[3], r[4], g_strip_style == 2 ? "as keys" : "the game's own");
+    return 1;
+}
+static void strips_sync(long long frame) {
+    if (!g_strips || frame % 15) return;
+    int style = nnpad_glyph_style() == 2 ? 2 : 0, serial = nnpad_kb_serial(), n = 0;
+    if (style == g_strip_style && serial == g_strip_serial) return;
+    g_strip_style = style; g_strip_serial = serial;
+    for (int i = 0; i < g_strips; i++) if (!g_strip[i].t->dead) { strip_put(i); n++; }
+    icons_again();
+    printf("keyunity: %d rows of button icons and %d single ones: %s\n", n, g_icons, style == 2 ? "as keys" : "the game's own");
+}
 /* CopyBufferToTexture and WriteTexels: texels from memory into a region of one level. The image is not synchronised
  * with the texture's own memory first (the OpenGL path does not either). */
 static void write_region(Tex *t, const View *vp, const int *r, const void *data, int64_t row_stride, int64_t image_stride) {
@@ -3867,6 +4020,9 @@ static void write_region(Tex *t, const View *vp, const int *r, const void *data,
     if (vp) v = *vp;
     VTex *vt = vt_get2(t, 0);
     t->cb_landed = 0;
+    if (!((v.set & 0x81) == 0x81 && v.lvl0) && strip_note(t, r, data, row_stride)) return;
+    if (!((v.set & 0x81) == 0x81 && v.lvl0)) texdump(t, r, data, row_stride, 0);
+    if ((vt->decode || vt->expand) && nvn_front_tex_store(t, vp, r, data, row_stride)) { t->gpu_written = 0; return; }      /* through the texture's memory */
     if (vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT || vt->decode || vt->expand) { nvn_vk_missing("CopyBufferToTexture / WriteTexels into a depth, ASTC-decoded or 3-component texture"); return; }
     int level = (v.set & 0x81) == 0x81 ? v.lvl0 : 0, layer = (v.set & 0x82) == 0x82 ? v.lay0 : 0, depth = r[5] > 0 ? r[5] : 1;
     if (t->b.target != 2 && t->b.target != 4 && t->b.target != 9 && t->b.target != 8) layer = 0; else if (t->b.target != 2) layer += r[2];
@@ -4197,15 +4353,36 @@ static void dt_vk(int fight, int idx, int ok, const Cmd *m, int indexed, const B
            R.scissor[0], R.scissor[1], R.scissor[2], R.scissor[3], R.have_scissor, R.drange[0], R.drange[1], R.depth_clamp, R.restart, R.rast_discard, R.pass_w, R.pass_h, R.ncol, R.depth.tex != NULL, R.chanmask, R.blend_on, R.gen);
 }
 static void replay(uint64_t handle, int depth);
+/* NVN primitives Vulkan does not have (Unity draws with quads): line loops (2), quads (7), quad strips (8) and polygons (9) become
+ * lines, triangles and fans with 32-bit indices of their own. The indices are written one after the other into a block of memory:
+ * the ring keeps what it copied from an address within a batch, so an address gets new contents only after R.gen moved. */
+#define PRIM_CONV(p) ((p) == 2 || ((p) >= 7 && (p) <= 9))
+static int prim_conv(unsigned prim, unsigned t, uint64_t ia, int n, Cmd *out) {      /* t: index type 0..2, 3 = no indices */
+    enum { ROOM = 1 << 20 };
+    static uint32_t *room; static size_t at;
+    size_t need = prim == 2 ? (size_t)n + 1 : prim == 9 ? (size_t)n : (size_t)n / (prim == 7 ? 4 : 2) * 6, k = 0;
+    if (n < (prim == 2 ? 2 : prim == 9 ? 3 : 4) || need > ROOM) return 0;
+    if (!room && !(room = malloc(ROOM * sizeof *room))) return 0;
+    if (at + need > ROOM) { at = 0; R.gen++; g_ring_kgen++; }
+    uint32_t *o = room + at;
+#define PX(i) (t == 3 ? (uint32_t)(i) : t == 0 ? ((const uint8_t *)P(ia))[i] : t == 1 ? ((const uint16_t *)P(ia))[i] : ((const uint32_t *)P(ia))[i])
+    if (prim == 2 || prim == 9) { for (int i = 0; i < n; i++) o[k++] = PX(i); if (prim == 2) o[k++] = PX(0); }
+    else if (prim == 7) for (int i = 0; i + 3 < n; i += 4) { uint32_t q[4] = {PX(i), PX(i + 1), PX(i + 2), PX(i + 3)}; o[k++] = q[0]; o[k++] = q[1]; o[k++] = q[2]; o[k++] = q[0]; o[k++] = q[2]; o[k++] = q[3]; }
+    else for (int i = 0; i + 3 < n; i += 2) { uint32_t q[4] = {PX(i), PX(i + 1), PX(i + 3), PX(i + 2)}; o[k++] = q[0]; o[k++] = q[1]; o[k++] = q[2]; o[k++] = q[0]; o[k++] = q[2]; o[k++] = q[3]; }
+#undef PX
+    at += k;
+    out->a[0] = prim == 2 ? 3 : prim == 9 ? 6 : 4; out->a[2] = k; out->a[3] = (uint64_t)(uintptr_t)o;
+    return 1;
+}
 static void exec(const Cmd *m, int depth) {
     const uint8_t *blob = BLOB(m);
     const uint64_t *a = m->a;
     switch (m->op) {
     case OP_NOP: case OP_DEBUG: case OP_DISCARD: case OP_CONSDILATE: case OP_SUBPIXEL: break;
-    case OP_TEXPOOL: R.tpool = P(a[0]); break;
-    case OP_SMPPOOL: R.spool = P(a[0]); break;
+    case OP_TEXPOOL: R.tpool = P(a[0]); memset(R.sep_dirty, 1, sizeof R.sep_dirty); break;
+    case OP_SMPPOOL: R.spool = P(a[0]); memset(R.sep_dirty, 1, sizeof R.sep_dirty); break;
     case OP_PROGRAM:
-        for (int s = 0; s < 6; s++) if (a[1] & (1u << s)) { Prog *p = P(a[0]); R.prog[s] = p && !p->dead && p->st[s].state ? p : NULL; }
+        for (int s = 0; s < 6; s++) if (a[1] & (1u << s)) { Prog *p = P(a[0]); R.prog[s] = p && !p->dead && p->st[s].state ? p : NULL; R.sep_dirty[s] = 1; }
         break;
     case OP_UBO: case OP_SSBO: {
         int stage = (int)a[0] % 6, first = (int)a[1], count = (int)a[2], max = m->op == OP_UBO ? 16 : 32;
@@ -4213,30 +4390,22 @@ static void exec(const Cmd *m, int depth) {
         for (int i = 0; i < count && first + i < max; i++) memcpy(&dst[first + i], blob + i * 16, 16);
         break;
     }
+    case OP_SEPTEX: case OP_SEPSMP: {
+        int stage = (int)a[0] % 6, first = (int)a[1], count = (int)a[2], max = m->op == OP_SEPTEX ? 128 : 32;
+        uint64_t *dst = m->op == OP_SEPTEX ? R.sep_tex[stage] : R.sep_smp[stage];
+        for (int i = 0; i < count && first + i < max; i++) memcpy(&dst[first + i], blob + i * 8, 8);
+        R.sep_dirty[stage] = 1;
+        if (drawlog_on() && getenv("TOMO_DRAWALL")) for (int i = 0; i < count; i++) printf("drawall: separate %s stage %d, %d = %llx\n", m->op == OP_SEPTEX ? "texture" : "sampler", stage, first + i, (unsigned long long)rd64((uint64_t)(uintptr_t)(blob + i * 8)));
+        break;
+    }
     case OP_TEXTURES: {
         int stage = (int)a[0] % 6, first = (int)a[1], count = (int)a[2];
         for (int i = 0; i < count && first + i < 32; i++) {
             uint64_t h;
             unsigned u = (unsigned)(first + i);
-            uint32_t dims[4] = {0, 0, 0, 0};
-            int isint = 0;
-            Tex *t;
-            View v;
-            SamplerParams sp;
             memcpy(&h, blob + i * 8, 8);
-            R.nvn_tex[stage][u] = h;
-            if (nvn_front_handle(R.tpool, R.spool, h, &t, &v, &sp) & 1) {      /* what TXQ reports, and whether the shader must use an integer sampler (resolve_handle's rules) */
-                int glevels = nvn_front_tex_levels(t), l0 = (v.set & 0x81) == 0x81 ? v.lvl0 : 0, nl = (v.set & 0x81) == 0x81 && v.nlvl > 0 ? v.nlvl : glevels - l0, is3d = t->b.target == 2;
-                int layers = (v.set & 0x82) == 0x82 && v.nlay > 0 ? v.nlay : nvn_front_tex_layers(t), nf = (v.set & 0x84) == 0x84 && v.format ? v.format : t->b.format, k = nf >= 0x6D ? nf - 0x6D : (nf - 1) % 12;
-                dims[0] = (uint32_t)lvl_(t->b.width, l0); dims[1] = (uint32_t)lvl_(t->b.height, l0);
-                dims[2] = is3d ? (uint32_t)lvl_(t->b.depth, l0) : (uint32_t)(t->b.target == 9 ? layers / 6 : layers);
-                dims[3] = (uint32_t)(nl > 0 ? nl : 1) | ((uint32_t)is3d << 16);
-                if (((nf >= 1 && nf <= 0x30) || (nf >= 0x6D && nf <= 0x78)) && (k == 2 || k == 3 || k == 7 || k == 8 || k == 10 || k == 11)) isint = k == 3 || k == 8 || k == 11 ? 2 : 1;
-                if (nf == 0x3E) isint = 1;
-            }
-            memcpy(&R.c2[stage][48 + 2 * u], dims, 16);
-            R.tex_int[stage] = (R.tex_int[stage] & ~(1u << u)) | ((uint32_t)(isint != 0) << u);
-            R.tex_sint[stage] = (R.tex_sint[stage] & ~(1u << u)) | ((uint32_t)(isint == 2) << u);
+            R.cmb_tex[stage][u] = h;
+            if (!(R.sep_own[stage] >> u & 1)) unit_bind(stage, u, h);
         }
         break;
     }
@@ -4400,6 +4569,12 @@ static void exec(const Cmd *m, int depth) {
         break;
     }
     case OP_DRAW_ARRAYS:
+        if (PRIM_CONV(a[0])) {
+            Cmd t = *m;
+            t.op = OP_DRAW_ELEMENTS; t.a[1] = 2; t.a[4] = a[1]; t.a[5] = a[3]; t.a[6] = a[4];
+            if (prim_conv((unsigned)a[0], 3, 0, (int)a[2], &t)) exec(&t, depth);
+            break;
+        }
         g_tu_count = (int)a[2]; g_ib_rq.size = 0;
         { LONG64 t0 = tk(); int ok = draw_prepare((unsigned)a[0]); g_tm[8] += tk() - t0; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 0, NULL); } if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
         if (D.has_ckpt) ckpt_mark(0, (unsigned)a[0], (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], 0, 0);
@@ -4409,6 +4584,12 @@ static void exec(const Cmd *m, int depth) {
     case OP_DRAW_ELEMENTS: {
         unsigned t = (unsigned)a[1] < 3 ? (unsigned)a[1] : 1;
         int count = (int)a[2];
+        if (PRIM_CONV(a[0]) && count > 0 && a[3]) {
+            Cmd q = *m;
+            q.a[1] = 2;
+            if (prim_conv((unsigned)a[0], t, a[3], count, &q)) exec(&q, depth);
+            break;
+        }
         if (count <= 0 || !a[3]) { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), 0, m, 0, NULL); R.frame_skipped++; nvn_front_count(1, 1); break; }
         if (t == 0 && !D.has_iu8) { nvn_vk_missing("8-bit indices on a GPU without VK_EXT_index_type_uint8"); break; }
         g_ib_rq.addr = a[3]; g_ib_rq.size = (uint64_t)count << t; g_ib_rq.align = (uint64_t)1 << t;      /* (draw_prepare asks for it: see there) */
@@ -4618,6 +4799,29 @@ static void save_bmp_vk(const char *path, VTex *vt) {
         printf("nvn_gl: saved %s (%dx%d)\n", path, w, h);      /* the front end's line, word for word: tests/ref/port_capture.py and the shot tools look for it */
     }
     free(px);
+}
+/* TOMO_DRAWLOG with TOMO_DRAWALL: every target of the logged frame as rt_<n>_<w>x<h>_<VkFormat>.raw in SSBU_SHOT_DIR (rows tight; of depth + stencil the depth). */
+static void drawlog_save(void) {
+    const char *dir = getenv("SSBU_SHOT_DIR");
+    for (int i = 0; i < g_dl_n; i++) {
+        VTex *vt = !g_dl_t[i]->dead ? g_dl_t[i]->vk : NULL;
+        if (!vt || vt->samples > 1) continue;
+        VMem m; int z = vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT; uint64_t size = (uint64_t)vt->w * vt->h * (z ? 4 : vt->bpb);
+        VkBuffer buf = vbuf_new(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &m);
+        VkBufferImageCopy c; memset(&c, 0, sizeof c);
+        VkImageLayout was = vt->layout;
+        pass_end(); cmd_begin();
+        vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        c.imageSubresource.aspectMask = z ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT; c.imageSubresource.layerCount = 1; c.imageExtent.width = (uint32_t)vt->w; c.imageExtent.height = (uint32_t)vt->h; c.imageExtent.depth = 1;
+        vkCmdCopyImageToBuffer(R.cmd, vt->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &c);
+        if (was != VK_IMAGE_LAYOUT_UNDEFINED) vt_layout(vt, was);
+        cmd_wait_all();
+        char path[400]; snprintf(path, sizeof path, "%s%srt_%d_%dx%d_%d.raw", dir ? dir : "", dir ? "/" : "", i, vt->w, vt->h, (int)vt->fmt);
+        FILE *f = fopen(path, "wb");
+        if (f) { fwrite(m.map, 1, (size_t)size, f); fclose(f); printf("drawlog: saved %s (%p)\n", path, (void *)g_dl_t[i]); }
+        vkDestroyBuffer(V.device, buf, NULL); vmem_free(m);
+    }
+    g_dl_n = 0;
 }
 static VkSemaphore g_sem[8][2];
 static VkSemaphore g_sem_img[16];                  /* session 11: the "rendering finished" semaphore, one per swapchain image */
@@ -4925,6 +5129,7 @@ static void vk_present2(void *arg, int progress) {
         if (wt > 0 && frame == wt && !progress) { printf("nvn_vk_watchdog: TEST: the render thread is held %d s at frame %lld (SSBU_VK_WD_TEST)\n", ws, (long long)frame); fflush(stdout); wt = -1; Sleep((DWORD)ws * 1000); }
     }
     if (progress) goto swap;
+    strips_sync((long long)frame);
     if (j != &g_osk_job) { g_osk_job = *j; g_osk_job_ok = 1; }      /* osk.c: what to show again under the keyboard */
     if (g_tl_t0 && g_tl_first) { LONG64 now = tk(); g_tl_sum[0] += g_tl_first - g_tl_t0; g_tl_sum[1] += g_tl_last - g_tl_t0; g_tl_sum[2] += now - g_tl_t0; g_tl_n++; g_tl_first = 0; }
     if (g_pt_on > 0 && g_in_fight) g_pt_frames++;
@@ -4946,6 +5151,7 @@ static void vk_present2(void *arg, int progress) {
     if (g_skip_fr_n) { g_skip_frames++; printf("nvn_vk_skipf: frame %lld (%s): %lld draws left out (shader_wait = skip)\n", (long long)frame, g_in_fight ? "fight" : "no fight", (long long)g_skip_fr_n); g_skip_fr_n = 0; }
     if (shot == -2) { shot = getenv("SSBU_SHOT") ? atoi(getenv("SSBU_SHOT")) : -1; every = getenv("SSBU_SHOT_EVERY") ? atoi(getenv("SSBU_SHOT_EVERY")) : 0; shot_from = getenv("SSBU_SHOT_FROM") ? atoi(getenv("SSBU_SHOT_FROM")) : 0; shot_to = getenv("SSBU_SHOT_TO") ? atoi(getenv("SSBU_SHOT_TO")) : 0x7fffffff; }
     pass_end();
+    if (g_dl_n) drawlog_save();
     { int step = nvn_front_take_step_shot(); if (step && vt) { char path[300]; const char *dir = getenv("SSBU_SHOT_DIR"); snprintf(path, sizeof path, "%s%sstep_%03d.bmp", dir ? dir : "", dir ? "/" : "", step - 1); save_bmp_vk(path, vt); } }
     nvn_front_draw_tag_clear();
     if (j->shot_fight && vt) { char path[300]; const char *dir = getenv("SSBU_SHOT_DIR"); snprintf(path, sizeof path, "%s%sfight_%05d.bmp", dir ? dir : "", dir ? "/" : "", j->shot_fight); save_bmp_vk(path, vt); printf("shot: fight frame %d saved at presented frame %lld (Vulkan)\n", j->shot_fight, (long long)frame); }      /* session 13, SSBU_SHOT_FIGHT */

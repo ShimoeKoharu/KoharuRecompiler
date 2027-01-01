@@ -56,6 +56,7 @@ typedef struct {
     unsigned cur_label;
     unsigned lmem_words, ssbo_word0;
     struct { uint8_t unit, shadow; uint16_t binding; char type[24]; } smp[64]; int nsmp;      /* target 1: named samplers used (SMP) */
+    uint16_t sep[32]; int nsep, unit_now;     /* mx_sep_scan's units; the unit of the register-form instruction being translated (-1: none) */
 } Mx;
 
 const char *mx_opcode_name(uint64_t insn) {
@@ -274,9 +275,123 @@ static void attr_out(Mx *e, unsigned a, const char *v) {
     else fail(e, "attribute store", "store to attribute 0x%x", a);
 }
 
+/* ---------------------------------------------------------------- separate textures and samplers (mx_sep_scan) */
+static uint64_t sep_word(const uint8_t *base, unsigned pc) { uint64_t w; memcpy(&w, base + (size_t)pc * 8, 8); return w; }
+static uint32_t sep_const(unsigned cb, unsigned byte) {      /* a word of c2: a texture's or a sampler's half of a handle (0: neither) */
+    if (cb != 2 || (byte & 7)) return 0;
+    if (byte >= 0x168 && byte < 0x568) return MX_SEP | MX_SEP_NOSMP | (byte - 0x168) / 8;
+    if (byte >= 0x568 && byte < 0x668) return 0x10000u | (byte - 0x568) / 8 << 8;
+    return 0;
+}
+static uint32_t sep_or(uint32_t a, uint32_t b) {
+    if (!a || !b) return 0;
+    if ((a & MX_SEP) && (b & 0x10000u)) return (a & ~MX_SEP_NOSMP & 0xffffu) | (b & 0x1f00u);
+    if ((b & MX_SEP) && (a & 0x10000u)) return (b & ~MX_SEP_NOSMP & 0xffffu) | (a & 0x1f00u);
+    return 0;
+}
+/* the halves register reg holds before instruction pc: back through the code to the instruction that wrote it */
+static uint32_t sep_trace(const uint8_t *base, unsigned pc, unsigned reg, int depth) {
+    if (reg == 255 || depth > 8) return 0;
+    while (pc-- > 1) {
+        if ((pc & 3) == 0) continue;
+        uint64_t w = sep_word(base, pc);
+        unsigned rd = MXB(w, 0, 8), rb = MXB(w, 20, 8);
+        int op = decode(w);
+        switch (op) {
+        case MXOP_ST: case MXOP_STL: case MXOP_STS: case MXOP_STG: case MXOP_STP: case MXOP_AST: case MXOP_SUST: case MXOP_EXIT: case MXOP_BRA: case MXOP_BRX: case MXOP_SSY: case MXOP_PBK:
+        case MXOP_PCNT: case MXOP_PEXIT: case MXOP_SYNC: case MXOP_BRK: case MXOP_CONT: case MXOP_KIL: case MXOP_NOP: case MXOP_DEPBAR: case MXOP_MEMBAR: case MXOP_CCTL: case MXOP_CCTLL: case MXOP_CCTLT:
+        case MXOP_ISETP_reg: case MXOP_ISETP_cbuf: case MXOP_ISETP_imm: case MXOP_FSETP_reg: case MXOP_FSETP_cbuf: case MXOP_FSETP_imm: case MXOP_DSETP_reg: case MXOP_DSETP_cbuf: case MXOP_DSETP_imm:
+        case MXOP_HSETP2_reg: case MXOP_HSETP2_cbuf: case MXOP_HSETP2_imm: case MXOP_PSETP: case MXOP_CSETP: case MXOP_R2P_reg: case MXOP_R2P_cbuf: case MXOP_R2P_imm:
+            continue;                         /* (writes no register) */
+        case MXOP_TEXS: case MXOP_TLDS: case MXOP_TLD4S:
+            if (rd != 255 && (reg == rd || reg == rd + 1)) return 0;
+            rd = MXB(w, 28, 8);
+            if (rd != 255 && (reg == rd || reg == rd + 1)) return 0;
+            continue;
+        case MXOP_TEX: case MXOP_TEX_b: case MXOP_TLD: case MXOP_TLD_b: case MXOP_TLD4: case MXOP_TLD4_b: case MXOP_TXD: case MXOP_TXD_b: case MXOP_TXQ: case MXOP_TXQ_b: case MXOP_TMML: case MXOP_TMML_b: {
+            unsigned m = MXB(w, 31, 4), n = (m & 1) + (m >> 1 & 1) + (m >> 2 & 1) + (m >> 3 & 1);
+            if (rd != 255 && reg >= rd && reg < rd + n) return 0;
+            continue;
+        }
+        case MXOP_LDC: case MXOP_LDL: case MXOP_LDS: case MXOP_LDG: case MXOP_LD: case MXOP_SULD: {
+            unsigned sz = MXB(w, 48, 3), n = op == MXOP_SULD ? 4 : sz == 5 ? 2 : sz == 6 ? 4 : 1;
+            if (rd == 255 || reg < rd || reg >= rd + n) continue;
+            if (op == MXOP_LDC && MXB(w, 8, 8) == 255) return sep_const(MXB(w, 36, 5), MXB(w, 20, 16) + 4 * (reg - rd));
+            if (op == MXOP_LDL && MXB(w, 8, 8) == 255) {      /* kept in local memory over a busy stretch */
+                unsigned at = MXB(w, 20, 24) + 4 * (reg - rd), k = pc;
+                while (k-- > 1) {
+                    uint64_t v = sep_word(base, k);
+                    if ((k & 3) == 0 || decode(v) != MXOP_STL || MXB(v, 8, 8) != 255) continue;
+                    unsigned vz = MXB(v, 48, 3), vn = vz == 5 ? 2 : vz == 6 ? 4 : 1, va = MXB(v, 20, 24);
+                    if (at >= va && at < va + 4 * vn) return sep_trace(base, k, MXB(v, 0, 8) + (at - va) / 4, depth + 1);
+                }
+            }
+            return 0;
+        }
+        default: break;
+        }
+        if (rd != reg) continue;
+        switch (op) {
+        case MXOP_MOV_cbuf: return sep_const(MXB(w, 34, 5), MXB(w, 20, 14) * 4);
+        case MXOP_MOV_reg: return sep_trace(base, pc, rb, depth + 1);
+        case MXOP_LOP_cbuf: return MXB(w, 41, 2) == 1 && !MXB(w, 39, 2) ? sep_or(sep_trace(base, pc, MXB(w, 8, 8), depth + 1), sep_const(MXB(w, 34, 5), MXB(w, 20, 14) * 4)) : 0;
+        case MXOP_LOP_reg: return MXB(w, 41, 2) == 1 && !MXB(w, 39, 2) ? sep_or(sep_trace(base, pc, MXB(w, 8, 8), depth + 1), sep_trace(base, pc, rb, depth + 1)) : 0;
+        default: return 0;
+        }
+    }
+    return 0;
+}
+static int sep_handle_reg(uint64_t w, int op) { return op == MXOP_TXQ_b || op == MXOP_TXD_b ? (int)MXB(w, 8, 8) : (int)MXB(w, 20, 8); }
+static uint32_t sep_at(const uint8_t *base, unsigned pc, uint64_t w, int op) { uint32_t v = sep_trace(base, pc, (unsigned)sep_handle_reg(w, op), 0); return v & MX_SEP ? v & 0xffffu : 0; }
+int mx_sep_scan(const uint8_t *code, int code_len, int stage, uint16_t sep[32]) {
+    unsigned hdr = stage == MX_COMPUTE ? 0 : 0x50, words = code_len > (int)hdr ? ((unsigned)code_len - hdr) / 8 : 0;
+    const uint8_t *base = code + hdr;
+    uint16_t found[32];
+    uint32_t used = 0;
+    int n = 0, over = 0, u = 31;
+    memset(sep, 0, 32 * sizeof sep[0]);
+    for (unsigned pc = 1; pc < words; pc++) {
+        uint64_t w = sep_word(base, pc);
+        unsigned top = (unsigned)(w >> 56);
+        if ((pc & 3) == 0 || top < 0xc0 || top > 0xdf) continue;
+        int op = decode(w);
+        switch (op) {
+        case MXOP_TEX: case MXOP_TEXS: case MXOP_TLD: case MXOP_TLDS: case MXOP_TLD4: case MXOP_TLD4S: case MXOP_TXD: case MXOP_TXQ: case MXOP_TMML: {
+            unsigned off = MXB(w, 36, 13);
+            if (off >= 8 && off < 72) used |= 1u << (off - 8) / 2;
+            break;
+        }
+        case MXOP_TEX_b: case MXOP_TLD_b: case MXOP_TLD4_b: case MXOP_TXD_b: case MXOP_TXQ_b: case MXOP_TMML_b: {
+            uint32_t v = sep_at(base, pc, w, op);
+            int k = 0;
+            if (!v) break;
+            while (k < n && found[k] != v) k++;
+            if (k == n) { if (n < 32) found[n++] = (uint16_t)v; else over = 1; }
+            break;
+        }
+        default: break;
+        }
+    }
+    (void)over;                               /* (more than 32 pairs: the rest fail by name in sep_unit) */
+    for (int k = 0; k < n; k++) {
+        while (u >= 0 && (used >> u & 1)) u--;
+        if (u < 0) return k;
+        sep[u--] = found[k];
+    }
+    return n;
+}
+/* the unit of a register-form instruction whose handle is a separate pair, -1 otherwise */
+static int sep_unit(Mx *e, unsigned pc, uint64_t i, int op) {
+    if (!e->nsep) return -1;
+    uint32_t v = sep_at(e->base, pc, i, op);
+    for (int u = 0; v && u < 32; u++) if (e->sep[u] == v) return u;
+    return -1;
+}
+
 /* ---------------------------------------------------------------- textures */
 static int tex_unit(Mx *e, uint64_t i) {
     unsigned off = MXB(i, 36, 13);
+    if (e->unit_now >= 0) { e->cbufs |= 4; e->tex_units |= 1u << e->unit_now; return e->unit_now; }
     if (off < 8 || (off & 1) || (off - 8) / 2 >= 32) { fail(e, "texture handle", "texture handle at constant buffer word %u", off); return -1; }
     e->cbufs |= 4;
     e->tex_units |= 1u << ((off - 8) / 2);
@@ -412,6 +527,7 @@ static void op_tex(Mx *e, uint64_t i, int bindless) {
     if (bindless) {
         hreg = X(e, meta); meta++;
         aoffi = MXB(i, 36, 1); blod = MXB(i, 37, 3);
+        if (e->unit_now >= 0) { unit = tex_unit(e, i); bindless = 0; }
     } else {
         unit = tex_unit(e, i);
         if (unit < 0) return;
@@ -521,10 +637,11 @@ static const char *tf_scaled(Mx *e, int unit, const char *smp, const char *coord
 }
 
 /* TLD (bound): integer coords, [lod] [offset] [sample] from Rb */
-static void op_tld(Mx *e, uint64_t i) {
+static void op_tld(Mx *e, uint64_t i, int breg) {      /* breg: TLD.B, the handle before the other operands */
     unsigned t = MXB(i, 28, 3), mask = MXB(i, 31, 4), c = MXB(i, 8, 8), meta = MXB(i, 20, 8), ms = MXB(i, 50, 1);
     int unit = tex_unit(e, i);
     if (unit < 0) return;
+    meta += (unsigned)breg;
     if (MXB(i, 54, 1)) { fail(e, "TLD.CL", "TLD with LOD clamp"); return; }
     const char *coords, *base;
     switch (t) {
@@ -583,10 +700,11 @@ static void op_tlds(Mx *e, uint64_t i) {
 }
 
 /* TLD4 (bound): gather */
-static void op_tld4(Mx *e, uint64_t i) {
+static void op_tld4(Mx *e, uint64_t i, int breg) {
     unsigned t = MXB(i, 28, 3), mask = MXB(i, 31, 4), dc = MXB(i, 50, 1), meta = MXB(i, 20, 8), comp = MXB(i, 56, 2), ot = MXB(i, 54, 2);
     int unit = tex_unit(e, i), dim;
     if (unit < 0) return;
+    if (breg) { meta++; ot = MXB(i, 36, 2); comp = MXB(i, 38, 2); }
     if (t != 2 && t != 3 && t != 6 && t != 7) { fail(e, "TLD4", "gather on texture type %u", t); return; }
     if (ot == 3 || (ot == 2 && t != 2 && t != 3)) { fail(e, "TLD4.PTP", "gather offset mode %u on texture type %u", ot, t); return; }
     const char *coords = tex_coords(e, t, MXB(i, 8, 8), &dim), *off = ot == 1 ? tex_offset(e, t, X(e, meta++), 6) : NULL, *call;
@@ -633,6 +751,7 @@ static void op_tld4s(Mx *e, uint64_t i) {
 static void op_tmml(Mx *e, uint64_t i, int bindless) {      /* TMML.B: the texture handle in Rb, as TEX.B (4 fragment stages of the game's store) */
     unsigned t = MXB(i, 28, 3), c = MXB(i, 8, 8), mask = MXB(i, 31, 4), r = MXB(i, 0, 8);
     int unit = -1;
+    if (e->unit_now >= 0) bindless = 0;
     if (!bindless && (unit = tex_unit(e, i)) < 0) return;
     if (e->in->stage != MX_FRAGMENT) { fail(e, "TMML", "LOD query outside a fragment shader"); return; }
     const char *coords;
@@ -662,10 +781,11 @@ static void op_tmml(Mx *e, uint64_t i, int bindless) {      /* TMML.B: the textu
     }
 }
 
-static void op_txd(Mx *e, uint64_t i) {
+static void op_txd(Mx *e, uint64_t i, int breg) {
     unsigned t = MXB(i, 28, 3), mask = MXB(i, 31, 4), c = MXB(i, 8, 8), d = MXB(i, 20, 8);
     int unit = tex_unit(e, i);
     if (unit < 0) return;
+    c += (unsigned)breg;
     if (MXB(i, 50, 1)) { fail(e, "TXD.LC", "TXD with LOD clamp"); return; }
     const char *coords, *dx, *dy;
     unsigned last;
@@ -692,7 +812,26 @@ static void op_txd(Mx *e, uint64_t i) {
 }
 
 /* TXQ (bound): dimensions from the table nvn_gl.c keeps in c2 (words 96 + 4u: width, height, depth/layers, levels | is3d << 16) */
-static void op_txq(Mx *e, uint64_t i) {
+static void op_txq(Mx *e, uint64_t i, int breg) {
+    unsigned off = MXB(i, 36, 13);
+    if (!breg && off >= 72 && off < 88 && !(off & 1) && MXB(i, 22, 3) == 1) {      /* the size of image k: its type is the one its loads and stores name */
+        unsigned k = (off - 72) / 2, ty = 8, rr = MXB(i, 0, 8);
+        for (unsigned pc = 1; pc < e->words; pc++) {
+            uint64_t w = sep_word(e->base, pc);
+            int o;
+            if ((pc & 3) == 0 || (unsigned)(w >> 56) < 0xea || (unsigned)(w >> 56) > 0xeb) continue;
+            o = decode(w);
+            if ((o == MXOP_SULD || o == MXOP_SUST || o == MXOP_SUATOM) && MXB(w, 36, 13) == off) { ty = MXB(w, 33, 3); break; }
+        }
+        if (ty > 5) { fail(e, "TXQ", "size of image %u, which the code never reads or writes", k); return; }
+        emit(e, ty <= 1 ? "uvec4 tq = uvec4(uint(imageSize(mx_img%u)), 1u, 1u, 1u);" : ty <= 3 ? "uvec4 tq = uvec4(uvec2(imageSize(mx_img%u)), 1u, 1u);" : "uvec4 tq = uvec4(uvec3(imageSize(mx_img%u)), 1u);", k);
+        for (unsigned q = 0; q < 4; q++) {
+            if (!(MXB(i, 31, 4) >> q & 1)) continue;
+            if (rr != 255) emit(e, " %s = tq[%u];", D(e, rr), q);
+            rr = rr == 255 ? 255 : rr + 1;
+        }
+        return;
+    }
     unsigned mode = MXB(i, 22, 3), mask = MXB(i, 31, 4), r = MXB(i, 0, 8);
     int unit = tex_unit(e, i);
     if (unit < 0) return;
@@ -700,7 +839,7 @@ static void op_txq(Mx *e, uint64_t i) {
     unsigned w = 96 + 4 * (unsigned)unit;
     if (w + 3 > e->cb_max[2]) e->cb_max[2] = (uint16_t)(w + 3);
     emit(e, "uint lq = %s; uint lv = cb2(%uu); uvec4 tq = uvec4(cb2(%uu) == 0u ? 0u : max(cb2(%uu) >> lq, 1u), cb2(%uu) == 0u ? 0u : max(cb2(%uu) >> lq, 1u),"
-            " (lv >> 16) != 0u ? max(cb2(%uu) >> lq, 1u) : cb2(%uu), lv & 0xffffu);", A8, w + 3, w, w, w + 1, w + 1, w + 2, w + 2);
+            " (lv >> 16) != 0u ? max(cb2(%uu) >> lq, 1u) : cb2(%uu), lv & 0xffffu);", breg ? X(e, MXB(i, 8, 8) + 1) : A8, w + 3, w, w, w + 1, w + 1, w + 2, w + 2);
     for (unsigned k = 0; k < 4; k++) {
         if (!(mask >> k & 1)) continue;
         if (r != 255) emit(e, " %s = tq[%u];", D(e, r), k);
@@ -1400,12 +1539,22 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
         emit(e, "uint ad = %s + 0x%08xu; mx_red(ad, %s, %uu, %uu);", A8, (uint32_t)off, X(e, MXB(i, 0, 8)), oper, type);
         break;
     }
-    case MXOP_SHFL: {                          /* SHFL.<mode> Rd, Pp, Ra, b, c: a lane exchange across the warp (NV_shader_thread_shuffle), width 32 */
+    case MXOP_SHFL: {                          /* SHFL.<mode> Rd, Pp, Ra, b, c: a lane exchange across the warp (NV_shader_thread_shuffle; on Vulkan with KHR subgroups: 32 lanes as the console) */
         unsigned mode = MXB(i, 30, 2), pp = MXB(i, 48, 3);
         const char *b = MXB(i, 28, 1) ? S(e, "%uu", (unsigned)MXB(i, 20, 5)) : R20;
-        static const char *const fn[4] = {"shuffleNV", "shuffleUpNV", "shuffleDownNV", "shuffleXorNV"}, *const fk[4] = {"subgroupShuffle", "subgroupShuffleUp", "subgroupShuffleDown", "subgroupShuffleXor"};
+        static const char *const fn[4] = {"shuffleNV", "shuffleUpNV", "shuffleDownNV", "shuffleXorNV"};
         e->uses_shfl = 1;
-        if (e->in->target == 1) emit(e, "%s = %s(%s, %s);", DST, fk[mode], A8, b);       /* Vulkan: KHR shuffles, the whole subgroup (32 lanes on NVIDIA, as the console) */
+        /* c: bits 8..12 the bits of the lane's number that stay (0x1c: within a pixel's 2x2 block), bits 0..4 the highest lane there may be asked for;
+         * one out of reach gives the own value, and the predicate says so */
+        if (e->in->target == 1 && MXB(i, 28, 2) == 3 && mode == 0 && MXB(i, 34, 13) == 0x1c03 && e->in->stage == MX_FRAGMENT) {      /* the slope of a value: all four pixels are needed */
+            emit(e, "%s = subgroupQuadBroadcast(%s, %uu);", DST, A8, (unsigned)MXB(i, 20, 2));
+        } else if (e->in->target == 1) {
+            const char *c = MXB(i, 29, 1) ? S(e, "%uu", (unsigned)MXB(i, 34, 13)) : R39;
+            static const char *const to[4] = {"lo | (b & ~m)", "t - b", "t + b", "t ^ b"}, *const ok[4] = {"j <= hi", "j >= hi && b <= t", "j <= hi", "j <= hi"};
+            emit(e, "uint b = (%s) & 31u, c = %s, m = (c >> 8) & 31u, t = gl_SubgroupInvocationID & 31u, lo = t & m, hi = lo | (c & 31u & ~m), j = %s; bool ok = %s; %s = subgroupShuffle(%s, (ok ? j : t) | (gl_SubgroupInvocationID & ~31u));",
+                 b, c, to[mode], ok[mode], DST, A8);
+            if (pp != 7) { emit(e, " %s = ok;", PD(e, pp)); pp = 7; }
+        }
         else emit(e, "%s = %s(%s, %s, 32u);", DST, fn[mode], A8, b);
         if (pp != 7) emit(e, " %s = true;", PD(e, pp));
         break;
@@ -1417,16 +1566,25 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
 
     /* ---- textures */
     case MXOP_TEX: op_tex(e, i, 0); break;
-    case MXOP_TEX_b: op_tex(e, i, 1); break;
+    case MXOP_TEX_b: case MXOP_TLD_b: case MXOP_TLD4_b: case MXOP_TXD_b: case MXOP_TXQ_b: case MXOP_TMML_b:
+        e->unit_now = sep_unit(e, pc, i, op);
+        if (op == MXOP_TEX_b) op_tex(e, i, 1);
+        else if (op == MXOP_TMML_b) op_tmml(e, i, 1);
+        else if (e->unit_now < 0) fail(e, mx_opcode_name(i), "%s: the texture handle in the register is not a separate texture and sampler", mx_opcode_name(i));
+        else if (op == MXOP_TLD_b) op_tld(e, i, 1);
+        else if (op == MXOP_TLD4_b) op_tld4(e, i, 1);
+        else if (op == MXOP_TXD_b) op_txd(e, i, 1);
+        else op_txq(e, i, 1);
+        e->unit_now = -1;
+        break;
     case MXOP_TEXS: op_texs(e, i); break;
-    case MXOP_TLD: op_tld(e, i); break;
+    case MXOP_TLD: op_tld(e, i, 0); break;
     case MXOP_TLDS: op_tlds(e, i); break;
-    case MXOP_TLD4: op_tld4(e, i); break;
+    case MXOP_TLD4: op_tld4(e, i, 0); break;
     case MXOP_TLD4S: op_tld4s(e, i); break;
     case MXOP_TMML: op_tmml(e, i, 0); break;
-    case MXOP_TMML_b: op_tmml(e, i, 1); break;
-    case MXOP_TXD: op_txd(e, i); break;
-    case MXOP_TXQ: op_txq(e, i); break;
+    case MXOP_TXD: op_txd(e, i, 0); break;
+    case MXOP_TXQ: op_txq(e, i, 0); break;
 
     /* ---- half floats (pairs in one register) */
     case MXOP_HADD2_reg: case MXOP_HADD2_cbuf: case MXOP_HADD2_imm: case MXOP_HADD2_32I: {
@@ -1699,6 +1857,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
     if (in->code_len < hdr + 0x10 || !in->code) { snprintf(out->why, sizeof out->why, "no code"); strcpy(out->op, "no code"); free(e); return 0; }
     e->base = in->code + hdr;
     e->words = (unsigned)(in->code_len - hdr) / 8;
+    e->unit_now = -1; e->nsep = mx_sep_scan(in->code, in->code_len, in->stage, e->sep);
     e->reach = calloc(e->words + 8, 1); e->leader = calloc(e->words + 8, 1);
     e->jt = calloc(e->words + 8, sizeof *e->jt); e->stk_of = calloc(e->words + 8, sizeof *e->stk_of);
     if (in->stage == MX_COMPUTE) {
@@ -1773,7 +1932,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
         const char *set0 = vk ? "set = 0, " : "", *set1 = vk ? "set = 1, " : "";
         if (vk) emit(&h, "#version 460\n#extension GL_ARB_gpu_shader_int64 : enable\n%s"
                      "#extension GL_KHR_shader_subgroup_vote : enable\n#extension GL_KHR_shader_subgroup_ballot : enable\n"
-                     "#extension GL_KHR_shader_subgroup_shuffle : enable\n#extension GL_KHR_shader_subgroup_shuffle_relative : enable\n"
+                     "#extension GL_KHR_shader_subgroup_shuffle : enable\n#extension GL_KHR_shader_subgroup_quad : enable\n"
                      "#extension GL_EXT_nonuniform_qualifier : enable\n", in->no_shadow_lod ? "" : "#extension GL_EXT_texture_shadow_lod : enable\n");
         else
         emit(&h, "#version 460 compatibility\n#extension GL_ARB_bindless_texture : require\n#extension GL_NV_gpu_shader5 : enable\n#extension GL_ARB_gpu_shader_int64 : enable\n"

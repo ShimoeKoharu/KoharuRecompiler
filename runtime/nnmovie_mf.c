@@ -466,6 +466,8 @@ typedef struct {
     /* H.264 elementary stream: the game reads the compressed stream itself (no Extractor) and writes NAL units into the
      * input buffers [final smash movies, game 0x71036e568c / 0x71036f04c0]; Media Foundation's H.264 decoder transform
      * decodes them here. Decoded frames wait in pend[] until an output buffer is free. */
+    int vp9;                                          /* (with h264 set) the same path for VP9 frames the game cuts itself (CRI's player) */
+    unsigned char *pic; size_t pic_cap;               /* output format 3: room for one picture as NV12 + RGBA */
     int h264, csd_sent, plane_h, mft_provides, warned_h264;
     IMFTransform *mft;
     DWORD mft_out_size;
@@ -900,6 +902,12 @@ static int ext_fill(Ext *e) {
 }
 
 /* ---------------------------------------------------------------- Extractor virtual functions */
+/* What `delete` does in the library: the game's own free, for another game its operator delete. */
+static void object_free(Ctx *c, uint64_t p) {
+    if (g_game_build != GAME_OTHER) { gcall(c, GAME_FREE, p, 0, 0, 0, 0); return; }
+    c->x[0] = p;
+    if (main_export("_ZdlPv")) call_guest(c, main_export("_ZdlPv")); else { ImportFn f = import_lookup("_ZdlPv"); if (f) f(c); }
+}
 static void ext_dtor_common(Ctx *c, int deleting) {
     Ext *e = ext_of(A0);
     if (e) {
@@ -915,7 +923,7 @@ static void ext_dtor_common(Ctx *c, int deleting) {
         free(e);
         wr64(A0 + 8, 0);
     }
-    if (deleting) gcall(c, GAME_FREE, A0, 0, 0, 0, 0);       /* the game allocated the 16-byte object with f_710392dce0 [game 0x71036f1ccc] */
+    if (deleting) object_free(c, A0);       /* the game allocated the 16-byte object with f_710392dce0 [game 0x71036f1ccc] */
 }
 static void ext_dtor(Ctx *c) { ext_dtor_common(c, 0); }
 static void ext_deleting_dtor(Ctx *c) { ext_dtor_common(c, 1); }
@@ -1292,8 +1300,8 @@ static void dec_signal(Dec *d, int ev) { if (ev & 2) signal_event(d, 1); if (ev 
  * ProcessOutput attempt gets a new output buffer of one picture (about 1.4 MB at 720p) when the transform does not
  * provide its own. */
 static int h264_sps_dims(const uint8_t *sps, size_t len, int *width, int *height, double *fps);
-static UINT32 h264_enum(IMFActivate ***act) {         /* the transforms h264_open may use */
-    MFT_REGISTER_TYPE_INFO in = {MFMediaType_Video, MFVideoFormat_H264};
+static UINT32 h264_enum(IMFActivate ***act, int vp9) {   /* the transforms h264_open may use */
+    MFT_REGISTER_TYPE_INFO in = {MFMediaType_Video, vp9 ? MFVideoFormat_VP90 : MFVideoFormat_H264};
     UINT32 n = 0;
     *act = NULL;
 #ifdef MOVIE_FFMPEG
@@ -1315,7 +1323,7 @@ static int h264_available(void) {
     if (known < 0) {
         com_init();
         IMFActivate **act = NULL;
-        UINT32 n = h264_enum(&act);
+        UINT32 n = h264_enum(&act, 0);
         for (UINT32 i = 0; i < n; i++) IMFActivate_Release(act[i]);
         CoTaskMemFree(act);
         if (!n) printf("movie: no H.264 decoder transform on this PC: final smash movies stay unsupported\n");
@@ -1349,12 +1357,12 @@ static int h264_set_output(Dec *d) {
 }
 static int h264_open(Dec *d) {
     IMFActivate **act = NULL;
-    UINT32 n = h264_enum(&act);
+    UINT32 n = h264_enum(&act, d->vp9);
     for (UINT32 i = 0; i < n; i++) {
         if (!d->mft && SUCCEEDED(IMFActivate_ActivateObject(act[i], &IID_IMFTransform, (void **)&d->mft))) {
             WCHAR name[128] = L"?";
             IMFActivate_GetString(act[i], &MFT_FRIENDLY_NAME_Attribute, name, 128, NULL);
-            printf("movie: H.264 decoder: %ls\n", name);
+            printf("movie: %s decoder: %ls\n", d->vp9 ? "VP9" : "H.264", name);
         }
         IMFActivate_Release(act[i]);
     }
@@ -1364,7 +1372,7 @@ static int h264_open(Dec *d) {
     HRESULT hr = new_media_type(d->mft, &t);
     if (SUCCEEDED(hr)) {
         IMFMediaType_SetGUID(t, &MF_MT_MAJOR_TYPE, &MFMediaType_Video);
-        IMFMediaType_SetGUID(t, &MF_MT_SUBTYPE, &MFVideoFormat_H264);
+        IMFMediaType_SetGUID(t, &MF_MT_SUBTYPE, d->vp9 ? &MFVideoFormat_VP90 : &MFVideoFormat_H264);
         IMFMediaType_SetUINT32(t, &MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
         if (d->w > 0 && d->h > 0) IMFMediaType_SetUINT64(t, &MF_MT_FRAME_SIZE, ((UINT64)(UINT32)d->w << 32) | (UINT32)d->h);
         hr = IMFTransform_SetInputType(d->mft, 0, t, 0);
@@ -1453,7 +1461,7 @@ static int h264_send(Dec *d, int i, int off, int size, int64_t ts, uint32_t flag
     }
     if (size > 0 && d->mft) {
         /* the decoder reads Annex B: a unit handed over without its start code gets one */
-        int sc = !(size >= 3 && data[0] == 0 && data[1] == 0 && (data[2] == 1 || (size >= 4 && data[2] == 0 && data[3] == 1)));
+        int sc = !d->vp9 && !(size >= 3 && data[0] == 0 && data[1] == 0 && (data[2] == 1 || (size >= 4 && data[2] == 0 && data[3] == 1)));
         size_t pre = d->csd_sent ? 0 : d->csd_len, total = pre + (sc ? 4 : 0) + (size_t)size;
         IMFMediaBuffer *mb = NULL;
         IMFSample *s = NULL;
@@ -1496,6 +1504,7 @@ static void h264_close(Dec *d) {
     if (d->mft) { IMFTransform_ProcessMessage(d->mft, MFT_MESSAGE_NOTIFY_END_STREAMING, 0); IMFTransform_Release(d->mft); d->mft = NULL; }
     if (d->save) { fclose(d->save); d->save = NULL; }
     free(d->csd); d->csd = NULL; d->csd_len = 0;
+    free(d->pic); d->pic = NULL; d->pic_cap = 0;
 }
 
 static void dec_dtor_common(Ctx *c, int deleting) {
@@ -1521,7 +1530,7 @@ static void dec_dtor_common(Ctx *c, int deleting) {
         dec_unlock(d);
         wr64(A0 + 8, 0);
     }
-    if (deleting) gcall(c, GAME_FREE, A0, 0, 0, 0, 0);       /* the game allocated the 16-byte object with f_710392dce0 [game 0x71036f1ccc] */
+    if (deleting) object_free(c, A0);       /* the game allocated the 16-byte object with f_710392dce0 [game 0x71036f1ccc] */
 }
 static void dec_dtor(Ctx *c) { dec_dtor_common(c, 0); }
 static void dec_deleting_dtor(Ctx *c) { dec_dtor_common(c, 1); }
@@ -1546,7 +1555,8 @@ static void dec_Configure(Ctx *c) {                   /* (MediaData *format) */
     dec_unlock(d);
     printf("movie: Decoder(%s type %d, output format %d) configured for track %d (%s%s, %dx%d, %d Hz, %d ch)\n",
            d->is_video ? "video" : "audio", d->type, d->fmt, track, mime, ext ? "" : ", NO extractor link, ", d->w, d->h, d->rate, d->ch);
-    if (!ext && d->type == 1) {                       /* H.264 the game feeds itself (CreateH264DecoderConfigurationData made the format) */
+    d->vp9 = !ext && d->type == 3;                    /* VP9 frames the game feeds itself (CreateVp9DecoderConfigurationData made the format) */
+    if (!ext && (d->type == 1 || d->vp9)) {                       /* H.264 the game feeds itself (CreateH264DecoderConfigurationData made the format) */
         const unsigned char *csd = NULL; size_t csd_len = 0; int64_t max_in = 0;
         if (m) md_get_buf(m, "nn-h264-csd", &csd, &csd_len);
         if (m) { int32_t mi = 0; if (md_get_i32(m, "max-input-size", &mi)) max_in = mi; else md_get_i64(m, "max-input-size", &max_in); }
@@ -1574,8 +1584,8 @@ static void dec_Configure(Ctx *c) {                   /* (MediaData *format) */
             ok = mem && h264_open(d);
         } else ok = 1;
         dec_unlock(d);
-        printf("movie: Decoder(video): H.264 elementary stream %s (%dx%d, parameter sets %zu bytes, input buffers %zu KB)\n",
-               ok ? "ready" : "NOT decodable", d->w, d->h, d->csd_len, d->slot >> 10);
+        printf("movie: Decoder(video): %s elementary stream %s (%dx%d, parameter sets %zu bytes, input buffers %zu KB)\n",
+               d->vp9 ? "VP9" : "H.264", ok ? "ready" : "NOT decodable", d->w, d->h, d->csd_len, d->slot >> 10);
         RET(ok ? ST_OK : ST_UNSUPPORTED);
         return;
     }
@@ -1889,6 +1899,34 @@ static size_t copy_sample(Dec *d, OutBuf *s, unsigned char *dst, size_t cap) {
     return written;
 }
 
+/* Output format 3: the game's Buffer is not memory but one of its textures (the NVNtexture's address, capacity 8), and the
+ * decoder puts the picture into it as RGBA [smrpg main 0x151fa30; its message calls the format "ABGR output mode"]. The
+ * stream's colours are video range, BT.709 from 720 lines on and BT.601 below. */
+int nvn_texture_put_rgba(uint64_t texture, int w, int h, const void *rgba);      /* nvn_gl.c */
+static void nv12_to_rgba(const uint8_t *src, int w, int h, uint8_t *dst) {
+    const int hd = h >= 720, rv = hd ? 459 : 409, gu = hd ? 55 : 100, gv = hd ? 136 : 208, bu = hd ? 541 : 516;
+    const uint8_t *uv0 = src + (size_t)w * h;
+    for (int y = 0; y < h; y++) {
+        const uint8_t *l = src + (size_t)y * w, *uv = uv0 + (size_t)(y / 2) * w;
+        uint8_t *o = dst + (size_t)y * w * 4;
+        for (int x = 0; x < w; x++) {
+            int c = 298 * (l[x] - 16) + 128, u = uv[x & ~1] - 128, v = uv[x | 1] - 128;
+            int r = (c + rv * v) >> 8, g = (c - gu * u - gv * v) >> 8, b = (c + bu * u) >> 8;
+            o[4 * x] = (uint8_t)(r < 0 ? 0 : r > 255 ? 255 : r); o[4 * x + 1] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
+            o[4 * x + 2] = (uint8_t)(b < 0 ? 0 : b > 255 ? 255 : b); o[4 * x + 3] = 255;
+        }
+    }
+}
+static size_t texture_sample(Dec *d, OutBuf *s, uint64_t texture) {
+    int w = d->w, h = d->h;
+    if (!s->s || w <= 0 || h <= 0 || (w & 1)) return 0;
+    size_t yuv = (size_t)w * h + (size_t)w * ((h + 1) / 2), total = yuv + (size_t)w * h * 4;
+    if (d->pic_cap < total) { free(d->pic); d->pic = malloc(total); d->pic_cap = d->pic ? total : 0; }
+    if (!d->pic || !copy_sample(d, s, d->pic, yuv)) return 0;
+    nv12_to_rgba(d->pic, w, h, d->pic + yuv);
+    return nvn_texture_put_rgba(texture, w, h, d->pic + yuv) ? 8 : 0;
+}
+
 static void dec_GetOutputBuffer(Ctx *c) {             /* (int index, Buffer *out[, MediaData *format]) */
     Dec *d = dec_of(A0);
     int i = (int)A1;
@@ -1900,7 +1938,7 @@ static void dec_GetOutputBuffer(Ctx *c) {             /* (int index, Buffer *out
     if (s->state != OUT_CLIENT) r = ST_INVALID;       /* not acquired, or voided by Flush */
     else {
         uint64_t base = rd64(b + B_BASE), cap = rd64(b + B_CAP);
-        size_t n = base ? copy_sample(d, s, (unsigned char *)(uintptr_t)base, (size_t)cap) : 0;
+        size_t n = base && d->is_video && d->fmt == 3 ? texture_sample(d, s, base) : base ? copy_sample(d, s, (unsigned char *)(uintptr_t)base, (size_t)cap) : 0;
         wr32(b + B_OFFSET, 0);
         wr32(b + B_SIZE, (uint32_t)n);
         wr64(b + B_I64, (uint64_t)s->ts);
@@ -2011,7 +2049,7 @@ static void decoder_ctor(Ctx *c) {                    /* Decoder(DecoderType, De
     printf("movie: Decoder created (type %d = %s, output format %d, mode %d, %d)\n", d->type,
            d->type == 1 ? "H.264" : d->type == 2 ? "VP8" : d->type == 3 ? "VP9" : d->type == 4 ? "AAC" : d->type == 5 ? "Vorbis" : "?",
            d->fmt, d->mode, (int)A4);
-    if (d->is_video && d->fmt != 4) printf("movie: WARNING output format %d requested, only 4 (NV12) is produced\n", d->fmt);
+    if (d->is_video && d->fmt != 4 && d->fmt != 3) printf("movie: WARNING output format %d requested, only 4 (NV12) and 3 (a texture of the game) are produced\n", d->fmt);
 }
 
 /* ---------------------------------------------------------------- the game's audio output object (movie player)
@@ -2168,6 +2206,16 @@ static void movie_CreateH264DecoderConfigurationData(Ctx *c) {   /* (sps, spsLen
     RET(ST_OK);
 }
 
+/* (width, height, frames a second, MediaData *out) -> bool [smrpg main 0x1521950 tests bit 0] */
+static void movie_CreateVp9DecoderConfigurationData(Ctx *c) {
+    MD *m = md_of(A3);
+    if (!m) { RET(0); return; }
+    md_set_str(m, "mime", "video/x-vnd.on2.vp9");
+    md_set_i32(m, "width", (int32_t)A0); md_set_i32(m, "height", (int32_t)A1); md_set_i32(m, "frame-rate", (int32_t)A2);
+    printf("movie: CreateVp9DecoderConfigurationData(%dx%d, %d frames/s)\n", (int)A0, (int)A1, (int)A2);
+    RET(1);
+}
+
 /* ---------------------------------------------------------------- registration */
 static const ImportDef movie_mf_imports[] = {
     {"_ZN5movie9ExtractorC1ENS_13ContainerTypeE", extractor_ctor},
@@ -2179,6 +2227,7 @@ static const ImportDef movie_mf_imports[] = {
     {"_ZN5movie17SetThreadPriorityEi", movie_SetThreadPriority},
     {"_ZN5movie17GetThreadPriorityEv", movie_GetThreadPriority},
     {"_ZN5movie34CreateH264DecoderConfigurationDataEPKhmS1_mPNS_9MediaDataE", movie_CreateH264DecoderConfigurationData},
+    {"_ZN5movie33CreateVp9DecoderConfigurationDataEiiiPNS_9MediaDataE", movie_CreateVp9DecoderConfigurationData},
     {"_ZN5movie37GetH264NalUnitStartPositionAndNalSizeEPPhPmS1_S2_", movie_GetH264NalUnitStartPositionAndNalSize},
     {"_ZN5movie37GetH264PropertiresFromSeqParamSetDataEPKhmPiS2_Pd", movie_GetH264PropertiesFromSps},
     /* movie::Buffer */

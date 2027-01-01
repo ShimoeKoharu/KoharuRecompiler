@@ -65,4 +65,26 @@ FSR 1, sharpening and frame generation work on the finished picture, in any game
 |---|---|
 | Miitopia | 60 frames a second from the start through the Mii maker and the intro to the first world map. The console's Mii editor is replaced by our own (`runtime/miimaker.c`, heads drawn by `runtime/miirender.c`), which needs the Mii parts of the system (title `0100000000000802`); `scripts/system_parts.py` takes them from your own files. |
 | Super Mario 3D World + Bowser's Fury | 60 frames a second: title, world map, level 1-1 (running, jumping, losing a life) and saving; the start of Bowser's Fury. What it needed: a thread's stack in its `ThreadType` (`runtime/os_threads.c`; without it loading a level stopped), a race of the game's own between its background jobs closed (`runtime/gamefix.c`: some starts stayed black), textures used through a byte copy of their object kept (`tex_retire`), and the slices of a 3D texture drawn as separate targets. Open: in about one of twenty runs a stretched shape (in level 1-1 a hill, or a piece of wall) lies across the picture for two to three seconds, then goes by itself. In a bad frame every draw's command, mesh, indices, matrices and state are the same as in a good run, and the bytes bound on the graphics card are the game's, byte for byte; no shader is compiled meanwhile. So it is not vertices past the end of a buffer, a mesh rewritten after the submission, a stale copy or a shader cache. |
-| Super Mario RPG | Unity (IL2CPP). Starts its own code and stops before the first picture, at the setup of its RAM disk (`nn::fs::MountRamDisk`, `fseek`, `ftell`); about 340 functions are missing in all, and its films need a player of their own (`subsdk0`). |
+| Super Mario RPG | 60 frames a second: title, opening film, autosave, the first rooms of Bowser's Keep, menus and battles. The first Unity game here (IL2CPP, SDK 14); what that needed is below. Left out because nothing has asked for them: multisampled separate textures, and `nvnCommandBufferSetViewportSwizzles`. |
+
+## What a Unity game needs that Nintendo's own engines did not
+
+All of it is in the shared code now, so the next Unity game starts further on:
+
+- **Textures and samplers apart.** The shaders join them themselves: textures from constant buffer 2 + 0x168, samplers from + 0x568, images from + 0x120
+  (`sep_unit` in `runtime/mx_translate.c`, `sep_apply` in `runtime/nvn_vk_draw.c`).
+- **Exceptions.** C# exceptions are C++ throws through lifted code, and there is `setjmp` too (`tools/lifter/recomp_eh.py`, `runtime/nnunwind.c`).
+- **Memory.** The garbage collector asks the system which memory is there and stops the other threads to read their registers and stacks
+  (`runtime/os_threads.c`, `runtime/nnmore.c`).
+- **Files.** A RAM disk and temporary storage: folders of the run, removed at its end (`runtime/nnfs.c`).
+- **Sound and film.** Opus packets for six channels and several streams at once (`runtime/nnaudio.c`), VP9 films written straight into the game's
+  textures (`runtime/nnmovie_mf.c`).
+- **Quads** are turned into triangles (`prim_conv`), and some vector instructions no other game had (`runtime/neon.h`).
+- **A value's slope.** Newer shaders take it with `SHFL` and a mask that keeps them inside one 2x2 block of pixels. Read without the mask the shadows
+  under the characters fall apart into blocks.
+- **The camera** for the temporal upscalers is a buffer that holds the view-projection alone, by columns, with the distance from 1 (near) to 0
+  (`tu_camera_unity` in `runtime/nvn_vk_temporal.c`).
+- **Button icons** come in three forms: a row of them in one picture, a picture each, and letters in the text (`runtime/keyunity.c`). `TOMO_TEXDUMP=<folder>`
+  writes every texture as a picture, which is how to find them.
+
+Delete `cache/vk` in the game's build folder, or raise `MX_VK_VERSION`, after a change of the shader translator: the cache is found by the game's code only. The next start then throws away what the old version left and makes the shaders anew (a long first start; the modules are kept packed, `runtime/spz.h`).

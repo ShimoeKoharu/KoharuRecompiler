@@ -603,6 +603,56 @@ static inline void v_long(V128 *d, const V128 *pn, const V128 *pm, int op, int s
     *d = r;
 }
 
+/* addhn(2) / raddhn(2) / subhn(2) / rsubhn(2): the high half of the sum or difference of the wide elements; sz = the result's. */
+static inline void v_addhn(V128 *d, const V128 *pn, const V128 *pm, int sz, int sub, int round, int upper) {
+    V128 a = *pn, b = *pm, r = *d;
+    int n = 8 >> sz, off = upper ? n : 0, bits = 8 << sz;
+    if (!upper) { r.d[0] = 0; r.d[1] = 0; }
+    for (int i = 0; i < n; i++) {
+        uint64_t x = vget(&a, sz + 1, i), y = vget(&b, sz + 1, i), z = (sub ? x - y : x + y) + (round ? 1ull << (bits - 1) : 0);
+        vset(&r, sz, off + i, z >> bits);
+    }
+    *d = r;
+}
+/* rev32: the elements (bytes or halfwords) of every 32-bit word in reverse. */
+static inline void v_rev32(V128 *d, const V128 *pn, int sz, int n) {
+    V128 a = *pn, r;
+    int per = 4 >> sz;
+    r.d[0] = 0; r.d[1] = 0;
+    for (int i = 0; i < n; i++) vset(&r, sz, (i / per) * per + (per - 1 - i % per), vget(&a, sz, i));
+    *d = r;
+}
+/* scvtf / ucvtf / fcvtzs / fcvtzu with fbits fraction bits. */
+static inline void v_f1fix(V128 *d, const V128 *pn, int op, int fbits, int dbl, int n) {
+    V128 a = *pn, r;
+    r.d[0] = 0; r.d[1] = 0;
+    for (int i = 0; i < n; i++) {
+        if (dbl) switch (op) {
+            case F1_SCVTF: r.df[i] = ldexp((double)(int64_t)a.d[i], -fbits); break;
+            case F1_UCVTF: r.df[i] = ldexp((double)a.d[i], -fbits); break;
+            case F1_CVTZS: r.d[i] = f2s64(trunc(ldexp(a.df[i], fbits))); break;
+            case F1_CVTZU: r.d[i] = f2u64(trunc(ldexp(a.df[i], fbits))); break;
+        } else switch (op) {
+            case F1_SCVTF: r.f[i] = (float)ldexp((double)(int32_t)a.w[i], -fbits); break;
+            case F1_UCVTF: r.f[i] = (float)ldexp((double)a.w[i], -fbits); break;
+            case F1_CVTZS: r.w[i] = f2s32(trunc(ldexp((double)a.f[i], fbits))); break;
+            case F1_CVTZU: r.w[i] = f2u32(trunc(ldexp((double)a.f[i], fbits))); break;
+        }
+    }
+    *d = r;
+}
+/* mul / mla / mls by element (halfwords and words). */
+static inline void v_i3e(V128 *d, const V128 *pn, const V128 *pm, int idx, int op, int sz, int n) {
+    V128 a = *pn, o = *d, r;
+    uint64_t y = vget(pm, sz, idx);
+    r.d[0] = 0; r.d[1] = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t z = vget(&a, sz, i) * y;
+        vset(&r, sz, i, op == 0 ? z : op == 1 ? vget(&o, sz, i) + z : vget(&o, sz, i) - z);
+    }
+    *d = r;
+}
+
 /* Integer three-same additions, sz < 3: saturating add / subtract, absolute difference (and accumulate), MLA / MLS. */
 enum { IQ_SQADD, IQ_UQADD, IQ_SQSUB, IQ_UQSUB, IQ_SABD, IQ_UABD, IQ_SABA, IQ_UABA, IQ_MLA, IQ_MLS };
 

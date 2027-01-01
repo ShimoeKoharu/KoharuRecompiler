@@ -1443,3 +1443,66 @@ static const ImportDef fs_imports[] = {
 void register_fs_imports(void) {
     register_imports(fs_imports, (int)(sizeof fs_imports / sizeof fs_imports[0]));
 }
+
+/* ---- asked for by Unity games (nnmore.c registers them where a name has no handler yet) */
+/* A RAM disk, and the temporary storage: folders of this run, empty at its start, written at once. What a run that crashed left is removed by
+ * the next one. */
+static int still_running(unsigned long pid) {
+    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (!h) return GetLastError() == ERROR_ACCESS_DENIED;
+    int r = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+    CloseHandle(h);
+    return r;
+}
+static void scratch_old(const char *leaf) {
+    char pat[MAX_PATH]; WIN32_FIND_DATAA fd; const size_t n = strlen(leaf);
+    fs_roots();
+    if ((size_t)snprintf(pat, sizeof pat, "%s\\%s.*", g_user_root, leaf) >= sizeof pat) return;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        char old[MAX_PATH], *end; unsigned long pid;
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || strncmp(fd.cFileName, leaf, n) || fd.cFileName[n] != '.') continue;
+        pid = strtoul(fd.cFileName + n + 1, &end, 10);
+        if (!pid || *end || still_running(pid) || (size_t)snprintf(old, sizeof old, "%s\\%s", g_user_root, fd.cFileName) >= sizeof old) continue;
+        remove_tree(old);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
+static uint32_t scratch_mount(const char *name, const char *leaf) {
+    char dir[MAX_PATH], sub[64];
+    snprintf(sub, sizeof sub, "%s.%lu", leaf, (unsigned long)GetCurrentProcessId());
+    save_dir(dir, sub);
+    fs_lock();
+    int there = name && mount_find(name, strlen(name)) != NULL;
+    fs_unlock();
+    if (there) return RESULT_MOUNT_NAME_EXISTS;
+    scratch_old(leaf);
+    remove_tree(dir);
+    CreateDirectoryA(dir, NULL);
+    return mount_add(name, MK_DIRECT, dir);
+}
+static void fs_MountRamDisk(Ctx *c) { RET(scratch_mount(STR(0), "ramdisk")); }                    /* (name, buffer, size) */
+static void fs_MountTemporaryStorage(Ctx *c) { RET(scratch_mount(STR(0), "temporary")); }        /* (name) */
+static void fs_GetRamDiskBufferSize(Ctx *c) { RET((A0 + 0xfff) & ~0xfffull); }
+static void fs_IsMounted(Ctx *c) { const char *n = STR(0); fs_lock(); int y = n && mount_find(n, strlen(n)) != NULL; fs_unlock(); RET(y); }
+static void fs_GetFileOpenMode(Ctx *c) { RET(fsa_file_slot(A0) ? 1 : open_mode((HANDLE)A0, 0)); }
+static void fs_CommitMany(Ctx *c) {                      /* (const char *const *names, int count) */
+    uint64_t names = A0; int n = (int)A1;
+    uint32_t r = 0;
+    for (int i = 0; i < n && !r; i++) { A0 = rd64(names + (uint64_t)i * 8); fs_Commit(c); r = (uint32_t)A0; }
+    RET(r);
+}
+static void fs_no_content(Ctx *c) { RET(RESULT_TARGET_NOT_FOUND); }
+void fs_scratch_remove(void) {                           /* at exit */
+    char dir[MAX_PATH], sub[64];
+    static const char *const leaf[] = {"ramdisk", "temporary"};
+    for (int i = 0; i < 2; i++) { snprintf(sub, sizeof sub, "%s.%lu", leaf[i], (unsigned long)GetCurrentProcessId()); save_dir(dir, sub); if (is_dir(dir)) remove_tree(dir); }
+}
+const ImportDef unity_fs_imports[] = {
+    {FS("12MountRamDiskEPKcPvm"), fs_MountRamDisk}, {FS("20GetRamDiskBufferSizeEm"), fs_GetRamDiskBufferSize}, {FS("21MountTemporaryStorageEPKc"), fs_MountTemporaryStorage},
+    {FS("9IsMountedEPKc"), fs_IsMounted}, {FS("15GetFileOpenModeENS0_10FileHandleE"), fs_GetFileOpenMode}, {FS("6CommitEPKPKci"), fs_CommitMany},
+    {FS("8ReadFileENS0_10FileHandleElPvmRKNS0_10ReadOptionE"), fs_ReadFile}, {FS("12SetAllocatorEPFPvmEPFvS1_mE"), fs_false},
+    {FS("17MountAddOnContentEPKciPvm"), fs_no_content}, {FS("31QueryMountAddOnContentCacheSizeEPmi"), fs_no_content},
+};
+const int unity_fs_count = (int)(sizeof unity_fs_imports / sizeof unity_fs_imports[0]);

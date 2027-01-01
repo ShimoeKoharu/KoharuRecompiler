@@ -813,6 +813,8 @@ class Fn:
                     return 'v_addlp(%s, %s, %d, %d, %d, %d);' % (V(rd), V(rn), size, u, opc == 0x06, (16 if q else 8) >> (size + 1))
                 if (u, opc) in ((0, 0x16), (0, 0x17)) and not scalar and a == 0:   # fcvtn(2) / fcvtl(2): sz 0 half <-> single, 1 single <-> double
                     return 'v_%s(%s, %s, %d, %d);' % ('fcvtl' if opc == 0x17 else 'fcvtn', V(rd), V(rn), sz, q)
+                if (u, opc) == (1, 0x00) and not scalar and size < 2:    # rev32
+                    return 'v_rev32(%s, %s, %d, %d);' % (V(rd), V(rn), size, icount(size))
                 op = {(1, 0x05): 'I1_NOT', (0, 0x05): 'I1_CNT', (1, 0x0b): 'I1_NEG', (0, 0x0b): 'I1_ABS',
                       (0, 0x09): 'I1_CMEQ0', (0, 0x00): 'I1_REV64'}.get((u, opc))
                 if op is None or (op in ('I1_NOT', 'I1_CNT') and size):
@@ -838,6 +840,8 @@ class Fn:
                         % (ft, fn, rn, f, rn, f, a, bits(w, 16, 12) == 0x0c, V(rd), rd, f))
             if bits(w, 11, 10) == 0 and not scalar and size < 3 and bits(w, 15, 12) in (0, 1, 2, 3, 5, 7, 8, 10, 12):
                 return 'v_long(%s, %s, %s, %d, %d, %d, %d);' % (V(rd), V(rn), V(rm), bits(w, 15, 12), size, u, q)   # neon.h v_long
+            if bits(w, 11, 10) == 0 and not scalar and size < 3 and bits(w, 15, 12) in (4, 6):      # (r)addhn(2) / (r)subhn(2)
+                return 'v_addhn(%s, %s, %s, %d, %d, %d, %d);' % (V(rd), V(rn), V(rm), size, bits(w, 15, 12) == 6, u, q)
             raise Unimpl('simd-e')
         if bits(w, 27, 24) == 0xe:
             if bits(w, 15, 15) == 0 and bits(w, 10, 10) == 1:    # copy: dup / ins / umov / smov
@@ -872,6 +876,11 @@ class Fn:
             raise Unimpl('simd-e')
         if bits(w, 10, 10) == 0:                          # by element
             op = {9: 'F_MUL', 1: 'F_MLA', 5: 'F_MLS'}.get(bits(w, 15, 12))
+            iop = {(0, 8): 0, (1, 0): 1, (1, 4): 2}.get((u, bits(w, 15, 12)))
+            if iop is not None and not scalar and size in (1, 2):      # mul / mla / mls by element (neon.h v_i3e)
+                h, l, m = bits(w, 11, 11), bits(w, 21, 21), bits(w, 20, 20)
+                return 'v_i3e(%s, %s, %s, %d, %d, %d, %d);' % (V(rd), V(rn), V(bits(w, 19, 16) if size == 1 else bits(w, 20, 16)),
+                                                               (h << 2 | l << 1 | m) if size == 1 else (h << 1 | l), iop, size, icount(size))
             if op is None or u or not a:
                 raise Unimpl('simd-elem')
             idx = bits(w, 11, 11) if sz else (bits(w, 11, 11) << 1) | bits(w, 21, 21)
@@ -897,6 +906,9 @@ class Fn:
         qk = {(1, 0x10): 3, (1, 0x11): 3, (0, 0x12): 1, (0, 0x13): 1, (1, 0x12): 2, (1, 0x13): 2}.get((u, opc))
         if qk and not scalar and es < 3:                  # sq(r)shrun / sq(r)shrn / uq(r)shrn and the 2 forms (neon.h v_qshrn)
             return 'v_qshrn(%s, %s, %d, %d, %d, %d, %d);' % (V(rd), V(rn), (16 << es) - immhb, es, opc & 1, qk, q)
+        if opc in (0x1c, 0x1f) and es in (2, 3) and not (es == 3 and not scalar and not q):      # fixed-point scvtf / ucvtf / fcvtzs / fcvtzu (neon.h v_f1fix)
+            op = ('F1_UCVTF' if u else 'F1_SCVTF') if opc == 0x1c else ('F1_CVTZU' if u else 'F1_CVTZS')
+            return 'v_f1fix(%s, %s, %s, %d, %d, %d);' % (V(rd), V(rn), op, (16 << es) - immhb, es == 3, icount(es))
         raise Unimpl('simd-shift')
 
 
@@ -950,6 +962,9 @@ class Env:
         if target in self.overrides:
             return 'h_%s(c);' % self.overrides[target]
         if self.full:
+            # setjmp runs in the lifted function itself, which stays on the host stack as long as the guest's buffer is valid (sdklift.h)
+            if self.plt_symbol(target) in ('setjmp', 'longjmp'):
+                return 'GAME_SETJMP(c);' if self.plt_symbol(target) == 'setjmp' else '{ GAME_LONGJMP(c); return; }'
             self.wanted.setdefault(target, None)
             return 'f_%x(c);' % target
         name = self.plt_symbol(target)
@@ -1053,13 +1068,13 @@ def lift_function(env, entry):
         out.append('  uint64_t jt = 0;')
     for pc, stmt in lines:
         out.append('L_%x: %s' % (pc, stmt))
-    out.append('  f_%x(c); return;' % end if end < BASE + TEXT_SIZE and not lines[-1][1].startswith(('return;', 'goto', '{ jt', '{ f_', '{ imp_', '{ h_')) else '  return;')
+    out.append('  f_%x(c); return;' % end if end < BASE + TEXT_SIZE and not lines[-1][1].startswith(('return;', 'goto', '{ jt', '{ f_', '{ imp_', '{ h_', '{ GAME_LONGJMP')) else '  return;')
     if fn.has_br:
         out.append('L_dispatch: switch (jt) {')
         out.extend('  case 0x%xULL: goto L_%x;' % (pc, pc) for pc, _ in lines)
         out.append('  default: call_indirect(c, jt); return; }')
     out.append('}')
-    if lines and not lines[-1][1].startswith(('return;', 'goto', '{ jt', '{ f_', '{ imp_', '{ h_')) and end < BASE + TEXT_SIZE:
+    if lines and not lines[-1][1].startswith(('return;', 'goto', '{ jt', '{ f_', '{ imp_', '{ h_', '{ GAME_LONGJMP')) and end < BASE + TEXT_SIZE:
         env.wanted.setdefault(end, None)
     return '\n'.join(out), len(lines), bad
 

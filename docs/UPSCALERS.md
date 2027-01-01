@@ -61,6 +61,10 @@ By game, on Linux with the Radeon RX 9070 XT, the world drawn at half the width 
 | Tomodachi Life | yes | yes | yes | yes | yes |
 | Miitopia | yes | yes | yes | yes | yes |
 | Super Mario 3D World + Bowser's Fury | yes | yes | yes | yes | yes |
+| Super Mario RPG | yes | yes | yes | yes | yes |
+
+Things that move by themselves (characters) are found by their distance: where it is not what the camera's own movement explains, the older pictures are
+not used, so nothing shows through a walking figure. Its outline is less smooth than the scenery's while it moves.
 
 Temporal, FSR 2, 3, 4 and DLSS need to know where the camera is, which every game keeps somewhere else. In a game whose camera is not known yet they
 do nothing and the picture is drawn in the full size; FSR 1, sharpening and frame generation work in every game.

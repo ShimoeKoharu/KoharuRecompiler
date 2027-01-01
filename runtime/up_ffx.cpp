@@ -107,7 +107,7 @@ static FfxResource res(const UpImage &m, const wchar_t *name) {
 }
 template <class D> static void fill(D &d, const UpFrame *f) {
     d.commandList = ffxGetCommandListVK(f->cmd);
-    d.color = res(f->color, L"color"); d.depth = res(f->depth, L"depth"); d.motionVectors = res(f->motion, L"motion"); d.output = res(f->out, L"output");
+    d.color = res(f->color, L"color"); d.depth = res(f->depth, L"depth"); d.motionVectors = res(f->motion, L"motion"); d.reactive = res(f->moved, L"moved"); d.output = res(f->out, L"output");
     d.jitterOffset.x = f->shift_x; d.jitterOffset.y = f->shift_y; d.motionVectorScale.x = d.motionVectorScale.y = 1.0f;
     d.renderSize.width = F.w; d.renderSize.height = F.h; d.frameTimeDelta = f->ms; d.preExposure = 1.0f; d.reset = f->reset != 0;
     d.cameraNear = f->znear; d.cameraFar = f->zfar; d.cameraFovAngleVertical = f->fovy; d.viewSpaceToMetersFactor = 1.0f;

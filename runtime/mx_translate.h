@@ -104,6 +104,14 @@ typedef struct {
     int nsmp;
 } MxOut;
 
+/* Separate textures and samplers (nvnCommandBufferBindSeparateTexture / BindSeparateSampler; every Unity game): the shader reads the
+ * texture's half of the handle from c2 byte 0x168 + 8t (t < 128) and the sampler's from 0x568 + 8s (s < 32), ors them and samples
+ * with the register forms (TEX.B, TLD.B, TLD4.B, TXD.B, TXQ.B, TMML.B). Each pair a stage uses becomes an ordinary texture unit
+ * none of its bound instructions uses: sep[u] = MX_SEP | t | s << 8 (MX_SEP_NOSMP: no sampler seen). It follows from the code alone;
+ * mx_translate finds the same units. Returns how many. */
+#define MX_SEP 0x8000u
+#define MX_SEP_NOSMP 0x4000u
+int mx_sep_scan(const uint8_t *code, int code_len, int stage, uint16_t sep[32]);
 /* Returns 1 on success. out->glsl must be freed by the caller. */
 int mx_translate(const MxIn *in, MxOut *out);
 /* Name of the Maxwell opcode of an instruction word (suyu's opcode table). */

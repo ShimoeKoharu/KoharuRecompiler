@@ -15,7 +15,7 @@ typedef struct { VkImage image; VkImageView view; VkFormat format; int w, h; } U
 typedef struct { VkInstance instance; VkPhysicalDevice gpu; VkDevice device; PFN_vkGetInstanceProcAddr gipa; PFN_vkGetDeviceProcAddr gdpa; } UpVulkan;
 typedef struct {
     VkCommandBuffer cmd;
-    UpImage color, depth, motion, out;              /* linear RGBA16F, R32F, RG16F at the drawn size; RGBA16F at the window's */
+    UpImage color, depth, motion, moved, out;       /* linear RGBA16F, R32F, RG16F, R32F (0.9 where something moved by itself) at the drawn size; RGBA16F at the window's */
     float shift_x, shift_y, znear, zfar, fovy, ms;  /* fovy: radians; ms: since the frame before */
     int reset;                                      /* nothing before this frame is of use */
 } UpFrame;

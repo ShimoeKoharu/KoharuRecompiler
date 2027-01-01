@@ -75,7 +75,7 @@ Tex *nvn_front_tex_first(void);            /* the newest texture record; ->all_n
 typedef struct { Tex *tex; View view; } TexPoolEnt;
 typedef struct { int count; TexPoolEnt *e; uint64_t mempool, offset; } TexPool;
 typedef struct { int count; SamplerParams *e; uint8_t *used; uint64_t mempool, offset; } SamplerPool;
-typedef struct { char *text; int len, state, nbuf; GLuint gl; uint8_t map[16]; uint32_t storage, storage_w, glsl_ssbo_w, local[3], smem_bytes, lmem_bytes, glsl_images, glsl_images_w, glsl_images_r; uint16_t glsl_img_key[8], glsl_img_fmt[8]; const uint8_t *code; int code_len, dumped, glsl_state, glsl_alpha, glsl_fcs, glsl_ubo; uint32_t code_tag; GLuint glsl; uint32_t glsl_cbufs, glsl_ssbos, glsl_dep, glsl_tex, glsl_key[4], ctl[8]; int c1_logged; uint8_t *cdata_copy; void *vk; } Stage;   /* cdata_copy: the stage's constant block (jump tables), copied when the program is set */   /* state: 0 none, 1 text ready, 2 compiled, 3 rejected, 4 machine code only; vk: the Vulkan back end's last variant of this stage */
+typedef struct { char *text; int len, state, nbuf; GLuint gl; uint8_t map[16]; uint32_t storage, storage_w, glsl_ssbo_w, local[3], smem_bytes, lmem_bytes, glsl_images, glsl_images_w, glsl_images_r; uint16_t glsl_img_key[8], glsl_img_fmt[8]; const uint8_t *code; int code_len, dumped, glsl_state, glsl_alpha, glsl_fcs, glsl_ubo; uint32_t code_tag; GLuint glsl; uint32_t glsl_cbufs, glsl_ssbos, glsl_dep, glsl_tex, glsl_key[4], ctl[8]; int c1_logged; uint8_t *cdata_copy; void *vk;  uint16_t sep[32]; int sep_n; /* mx_sep_scan (Vulkan): separate textures as units; sep_n 0 = not looked at, -1 = none */ } Stage;   /* cdata_copy: the stage's constant block (jump tables), copied when the program is set */   /* state: 0 none, 1 text ready, 2 compiled, 3 rejected, 4 machine code only; vk: the Vulkan back end's last variant of this stage */
 typedef struct { Stage st[6]; int serial, sample_shading, label_dirty; volatile LONG dead; uint64_t guest; } Prog;
 typedef struct { uint32_t op, size; uint64_t a[7]; } Cmd;                                                    /* a blob may follow */
 typedef struct {
@@ -99,7 +99,7 @@ enum {
     OP_PRIMRESTART, OP_PATCHSIZE, OP_CLEARCOLOR, OP_CLEARDS, OP_DRAW_ARRAYS, OP_DRAW_ELEMENTS, OP_COPY_BUF_TEX, OP_COPY_TEX_TEX, OP_DOWNSAMPLE,
     OP_COPY_BUF_BUF, OP_UPDATE_UBO, OP_CLEAR_BUF, OP_CALL, OP_ROWSTRIDE, OP_COPY_TEX_BUF, OP_DISPATCH, OP_IMAGES, OP_IMAGESTRIDE, OP_DEPTHBOUNDS, OP_CONSRASTER, OP_CONSDILATE, OP_SUBPIXEL, OP_VPSWIZZLE, OP_TESSLEVELS, OP_BARRIER, OP_DISCARD,
     OP_CLEARTEX, OP_DOWNSAMPLE_VIEW, OP_DRAW_INDIRECT, OP_DISPATCH_INDIRECT, OP_RENDER_ENABLE, OP_COUNTER_RESET, OP_COUNTER_REPORT, OP_REPORT_VALUE, OP_FENCE, OP_WAITSYNC,
-    OP_EVENT_SIGNAL, OP_EVENT_WAIT, OP_COVMODTABLE, OP_DEBUG, OP_DRAW_TEXTURE, OP_DEFERRED, OP_COUNT
+    OP_EVENT_SIGNAL, OP_EVENT_WAIT, OP_COVMODTABLE, OP_DEBUG, OP_DRAW_TEXTURE, OP_DEFERRED, OP_SEPTEX, OP_SEPSMP, OP_COUNT
 };
 #define BLOB(m) ((uint8_t *)((m) + 1))
 typedef struct { uint64_t addr, size; } Range;
@@ -153,6 +153,7 @@ void nvn_front_batch_snap(SubmitJob *j, int begin);                          /* 
 const uint8_t *nvn_front_snap_copy(uint64_t addr, uint64_t size);           /* the submission's copy of a range to upload instead of guest memory, or NULL */
 void nvn_front_barrier_texmem(void);                                        /* nvnCommandBufferBarrier bit 0x10 */
 int nvn_front_tex_layers(const Tex *t);
+int nvn_front_tex_store(Tex *t, const View *v, const int *region, const void *data, int64_t row_stride);      /* texels into the texture's own memory; 0: could not be done */
 int nvn_front_tex_levels(const Tex *t);                                     /* levels the host image has (builder levels clamped to the size) */
 /* 1 when the guest memory of the texture must be read (again): first use, or written since the last look. `commit` = the
  * caller uploads now (the texture's hash and stamps are then updated). */
