@@ -137,7 +137,8 @@ first time can still stutter for a moment.
 
 ## Controls
 
-The games are played as on a docked Switch. The words in brackets say what a button does in Tomodachi Life.
+The games are played as on a docked Switch. The words in brackets say what a button does in Tomodachi Life. Super Mario 3D World has
+keys of its own, listed below.
 
 | Switch | Controller | Keyboard |
 |---|---|---|
@@ -151,7 +152,17 @@ The games are played as on a docked Switch. The words in brackets say what a but
 | D-pad | D-pad | number pad 4 / 8 / 6 / 2 |
 | Stick pressed in, left / right | stick buttons | G / F |
 
-With the keyboard in use, every game's prompts show these keys in place of the Switch buttons; with a controller they show its buttons.
+**Super Mario 3D World** uses these instead (the rest is as above):
+
+| Action | Switch | Keyboard and mouse |
+|---|---|---|
+| Jump, and back in menus | B | Space (or Backspace, B) |
+| OK in menus (also jumps) | A | Enter |
+| Dash, attack, pick up | Y / X | left click (or Y, R) / X, M |
+| Crouch | ZL / ZR | Ctrl (or Z) / right click (or C) |
+| Pause | + | Esc (or =, number pad +) |
+
+With the keyboard in use, every game's prompts show your keys in place of the Switch buttons; with a controller they show its buttons.
 
 **In Tomodachi Life** keys move the hand like a stick: a tap nudges it (half speed for the first 0.3 s, for small targets), a held key crosses
 the screen, and diagonals are no faster than straight moves.
@@ -167,9 +178,11 @@ button prompt shown on screen ("+ Buy", "L More info", the island's menu and res
 that button. On the Palette House canvas the pen is where the mouse is and draws while the left button is held.
 On the keyboard for names
 and words, pointing selects a key, a left click types it and a right click deletes; the hints at its top can be clicked too.
-Keys and buttons can be changed in the game: PC Settings, **Controls** (pick the controller with left / right, choose a button,
-press the new one; it holds for every controller of that kind), or in `build\config\controllers.ini`, where a button can have
-up to three keys (`A = ENTER, SPACE`). A keyboard section still holding the old default keys (Z / X / C / V) is moved to the
+
+**Changing the keys**, in every game: PC Settings (F1), **Controls**. Choose a button and press the new key or mouse button; Delete leaves
+it without one, and "Back to the default" at the end of the list restores them all. A key another button had moves to the new one. Tab, F1, F2, F11 and F12 are
+taken. For a controller, pick it in the first row with left / right; what you change holds for every controller of that kind. The same is in `build\config\controllers.ini`, where a button can have
+up to three keys (`A = ENTER, SPACE`; the mouse buttons are `MOUSE1` to `MOUSE5`). A keyboard section still holding the old default keys (Z / X / C / V) is moved to the
 keys above by itself; one you changed is kept.
 
 ## Mods

@@ -1879,7 +1879,11 @@ SHORT GetAsyncKeyState(int vk) {
     const bool *ks = SDL_GetKeyboardState(&n);
     if (!ks) return 0;
     int down;
-    if (vk == VK_SHIFT) down = ks[SDL_SCANCODE_LSHIFT] || ks[SDL_SCANCODE_RSHIFT];
+    if (vk >= VK_LBUTTON && vk <= VK_XBUTTON2) {       /* (3 is no button) */
+        static const SDL_MouseButtonFlags b[7] = {0, SDL_BUTTON_LMASK, SDL_BUTTON_RMASK, 0, SDL_BUTTON_MMASK, SDL_BUTTON_X1MASK, SDL_BUTTON_X2MASK};
+        down = (SDL_GetMouseState(NULL, NULL) & b[vk]) != 0;
+    }
+    else if (vk == VK_SHIFT) down = ks[SDL_SCANCODE_LSHIFT] || ks[SDL_SCANCODE_RSHIFT];
     else if (vk == VK_CONTROL) down = ks[SDL_SCANCODE_LCTRL] || ks[SDL_SCANCODE_RCTRL];
     else if (vk == VK_MENU) down = ks[SDL_SCANCODE_LALT] || ks[SDL_SCANCODE_RALT];
     else { SDL_Scancode sc = vk_scancode(vk); down = sc != SDL_SCANCODE_UNKNOWN && (int)sc < n && ks[sc]; }

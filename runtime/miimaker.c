@@ -161,11 +161,11 @@ static void thumbs(const Maker *k, int item, Box at, int first) {
 /* A button in the hints: its letter, or on the keyboard the key bound to it. */
 static const wchar_t *hint_name(int target, int keys, wchar_t out[12]) {
     static const wchar_t *const pad[] = {L"A", L"B", L"X", L"Y", L"LS", L"RS", L"L", L"R", L"ZL", L"ZR", L"+", L"-"};
-    static const wchar_t *const sign[] = {L"", L"Enter", L"Space", L"Back", L"Tab", L"Left", L"Up", L"Right", L"Down"};
+    static const wchar_t *const sign[] = {L"", L"Enter", L"Space", L"Back", L"Tab", L"Left", L"Up", L"Right", L"Down", L"LMB", L"RMB", L"MMB"};
     char b[16];
     const char *k = keys ? nnfontll_key_text(target, b) : NULL;
     if (!k || !k[0]) return pad[target];
-    if ((unsigned char)k[0] <= 8) return sign[(int)k[0]];
+    if ((unsigned char)k[0] <= 11) return sign[(int)k[0]];
     int i = 0;
     for (; k[i] && i < 11; i++) out[i] = (wchar_t)(unsigned char)k[i];
     out[i] = 0;

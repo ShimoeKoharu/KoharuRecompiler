@@ -44,7 +44,7 @@ static const char *const g_default_ini =
 "; The environment variable SSBU_KEYBOARD_PLAYER (0 = none, 1..8) overrides this line. The keyboard counts only while the game window has the focus.\r\n"
 "player = auto\r\n"
 "; Keys: a letter or digit, LEFT UP RIGHT DOWN ENTER BACKSPACE SPACE TAB ESC SHIFT CTRL ALT = - NUM+ NUM- PAGEUP PAGEDOWN F1..F12,\r\n"
-"; NUM0..NUM9, or 0x<virtual key code>; none = unbound; up to three keys with commas. TAB (fast-forward), F1 (PC settings),\r\n"
+"; NUM0..NUM9, MOUSE1 (left) MOUSE2 (right) MOUSE3 (middle) MOUSE4 MOUSE5, or 0x<virtual key code>; none = unbound; up to three keys with commas. TAB (fast-forward), F1 (PC settings),\r\n"
 "; F11 (full screen) and F12 are taken. The mouse moves the hand (left button A, right button B, wheel zoom).\r\n"
 "scheme = pc\r\n"
 "A = ENTER, SPACE\r\nB = ESC, BACKSPACE, B\r\nX = X, M\r\nY = Y, R\r\nL = Q\r\nR = E\r\nZL = Z\r\nZR = C\r\nPLUS = =, NUM+\r\nMINUS = -, NUM-\r\n"

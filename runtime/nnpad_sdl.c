@@ -14,6 +14,7 @@
 #include <windows.h>
 #include <SDL3/SDL.h>
 #include "nnpad.h"
+#include "hostrt.h"
 
 #define MAXDEV 16
 #define MAXCFG 64
@@ -66,6 +67,22 @@ static const int g_kb_default[24][KB_KEYS] = {
     {VK_RETURN, VK_SPACE}, {VK_ESCAPE, VK_BACK, 'B'}, {'X', 'M'}, {'Y', 'R'}, {'G'}, {'F'}, {'Q'}, {'E'}, {'Z'}, {'C'},
     {VK_OEM_PLUS, VK_ADD}, {VK_OEM_MINUS, VK_SUBTRACT}, {VK_NUMPAD4}, {VK_NUMPAD8}, {VK_NUMPAD6}, {VK_NUMPAD2},
     {'A', VK_LEFT}, {'W', VK_UP}, {'D', VK_RIGHT}, {'S', VK_DOWN}, {'J'}, {'I'}, {'L'}, {'K'}};
+/* Super Mario 3D World (user, 2027-01-01). Its own guide: B / A jump, Y / X dash and attack, ZL / ZR crouch, + the menu, and its texts show B
+ * for both "Jump" and "Back": the space bar is B, so the icon says what the key does in both. Esc is the menu (pause). */
+static const int g_kb_3dworld[24][KB_KEYS] = {
+    {VK_RETURN}, {VK_SPACE, VK_BACK, 'B'}, {'X', 'M'}, {VK_LBUTTON, 'Y', 'R'}, {'G'}, {'F'}, {'Q'}, {'E'}, {VK_CONTROL, 'Z'}, {VK_RBUTTON, 'C'},
+    {VK_ESCAPE, VK_OEM_PLUS, VK_ADD}, {VK_OEM_MINUS, VK_SUBTRACT}, {VK_NUMPAD4}, {VK_NUMPAD8}, {VK_NUMPAD6}, {VK_NUMPAD2},
+    {'A', VK_LEFT}, {'W', VK_UP}, {'D', VK_RIGHT}, {'S', VK_DOWN}, {'J'}, {'I'}, {'L'}, {'K'}};
+static int is_3dworld(void) { return g_main.text_size == 0x9c4a90; }      /* 1.2.2 */
+static const int (*kb_def(void))[KB_KEYS] { return is_3dworld() ? g_kb_3dworld : g_kb_default; }
+/* What a target does, for the Controls page ("" = not known for this game). */
+const char *nnpad_target_hint(int t) {
+    static const char *const w3d[24] = {"OK, jump", "Jump, back", "Dash, attack", "Dash, attack, pick up", "", "", "Reset camera", "Touch cursor", "Crouch", "Crouch", "Pause", "Map", "amiibo", "Item in reserve", "", "Snapshot mode",
+        "Move", "Move", "Move", "Move", "Camera", "Camera", "Camera", "Camera"};
+    static const char *const any[24] = {"OK", "Back"};
+    const char *s = t < 0 || t >= 24 ? NULL : is_3dworld() ? w3d[t] : any[t];
+    return s ? s : "";
+}
 /* The single keys of earlier versions (the default file wrote RSTICK_* = none, the settings menu F T H G): a [keyboard]
  * holding exactly these and no "scheme" line was never changed by its player and gets the keys above. */
 static const int g_kb_old[24] = {'Z', 'X', 'C', 'V', 0, 0, 'Q', 'E', 'A', 'S', VK_RETURN, VK_BACK, 'J', 'I', 'L', 'K',
@@ -148,9 +165,13 @@ static void cfg_defaults(Cfg *c) {
     for (int t = 0; t < NTYPE; t++) cfg_init_dev(&c->type[t]);
     c->def.layout = 2; c->def.dz = 0.10f; c->def.outer = 0.98f; c->def.trig = 0.33f; c->def.rstr = 1.0f; c->def.rumble = 1;
     c->kb_player = -2;
-    memcpy(c->kb_vk, g_kb_default, sizeof c->kb_vk);
+    memcpy(c->kb_vk, kb_def(), sizeof c->kb_vk);
     c->kb_scheme = 0;
 }
+static const struct { int vk; const char *s, *show; } g_vk_word[] = {      /* names of keys that are not written as themselves (',' and ';' mean something in the file) */
+    {VK_LBUTTON, "MOUSE1", "Left click"}, {VK_RBUTTON, "MOUSE2", "Right click"}, {VK_MBUTTON, "MOUSE3", "Middle click"}, {VK_XBUTTON1, "MOUSE4", "Mouse button 4"}, {VK_XBUTTON2, "MOUSE5", "Mouse button 5"},
+    {VK_INSERT, "INSERT", "Insert"}, {VK_DELETE, "DELETE", "Delete"}, {VK_HOME, "HOME", "Home"}, {VK_END, "END", "End"},
+    {0xbc, "COMMA", ","}, {0xbe, "PERIOD", "."}, {0xbf, "SLASH", "/"}, {0xba, "SEMICOLON", ";"}, {0xde, "QUOTE", "'"}, {0xdb, "LBRACKET", "["}, {0xdd, "RBRACKET", "]"}, {0xdc, "BACKSLASH", "\\"}, {0xc0, "GRAVE", "`"}};
 static int parse_vk(const char *t) {
     char b[24];
     snprintf(b, sizeof b, "%s", t);
@@ -168,6 +189,7 @@ static int parse_vk(const char *t) {
     if (!_stricmp(b, "PAGEUP")) return VK_PRIOR; if (!_stricmp(b, "PAGEDOWN")) return VK_NEXT;
     if ((b[0] == 'F' || b[0] == 'f') && atoi(b + 1) >= 1 && atoi(b + 1) <= 12) return VK_F1 + atoi(b + 1) - 1;
     if (!_strnicmp(b, "NUM", 3) && b[3] >= '0' && b[3] <= '9') return VK_NUMPAD0 + b[3] - '0';
+    for (size_t i = 0; i < sizeof g_vk_word / sizeof g_vk_word[0]; i++) if (!_stricmp(b, g_vk_word[i].s)) return g_vk_word[i].vk;
     if (b[0] == '0' && (b[1] == 'x' || b[1] == 'X')) return (int)strtol(b, NULL, 16);
     return 0;
 }
@@ -245,7 +267,7 @@ static void cfg_parse(Cfg *c, char *text) {
             if (!_stricmp(val, "none")) c->pnone[p] = 1; else if (_stricmp(val, "auto")) snprintf(c->pguid[p], sizeof c->pguid[0], "%s", val);
         } else if (sect == 3) {
             if (!_stricmp(key, "player")) c->kb_player = !_stricmp(val, "auto") ? -2 : !_stricmp(val, "none") ? -1 : atoi(val) >= 1 && atoi(val) <= 8 ? atoi(val) - 1 : -2;
-            else if (!_stricmp(key, "scheme")) c->kb_scheme = !_stricmp(val, "pc") ? 1 : 2;
+            else if (!_stricmp(key, "scheme")) c->kb_scheme = !_stricmp(val, "pc") ? 1 : !_stricmp(val, "pc3") ? 3 : 2;
             else for (int i = 0; i < 24; i++) if (!_stricmp(key, g_kbn[i])) {          /* one key or several: "A = ENTER, SPACE" */
                 memset(c->kb_vk[i], 0, sizeof c->kb_vk[i]);
                 char *q = val;
@@ -285,6 +307,14 @@ static void make_dirs(const char *file) {
     snprintf(b, sizeof b, "%s", file);
     for (char *p = b + 3; *p; p++) if (*p == '\\' || *p == '/') { *p = 0; CreateDirectoryA(b, NULL); *p = '\\'; }
 }
+static int kb_is_old(const Cfg *c) {               /* the keys of the earliest versions, unchanged; the sticks' presses had none then (the default fills them in) */
+    for (int i = 0; i < 24; i++) {
+        const int *q = c->kb_vk[i];
+        if (q[1] || !(q[0] == g_kb_old[i] || (i >= 20 && !q[0]) || ((i == 4 || i == 5) && q[0] == g_kb_default[i][0]))) return 0;
+    }
+    return 1;
+}
+static void kb_write(void);
 static void cfg_load(int first) {                 /* lock held */
     static Cfg n;
     char *text;
@@ -300,19 +330,21 @@ static void cfg_load(int first) {                 /* lock held */
     ULONGLONG mt = file_mtime(g_cfg.path);
     if (text) { cfg_parse(&n, text); free(text); }
     if (!n.kb_scheme) {                                   /* an old [keyboard] its player never changed: the PC keys */
-        int old = 1;
-        for (int i = 0; i < 24; i++) old &= (n.kb_vk[i][0] == g_kb_old[i] || (i >= 20 && !n.kb_vk[i][0])) && !n.kb_vk[i][1];
-        if (old) memcpy(n.kb_vk, g_kb_default, sizeof n.kb_vk);
+        if (kb_is_old(&n)) memcpy(n.kb_vk, g_kb_default, sizeof n.kb_vk);
     } else if (n.kb_scheme == 1 && !n.kb_vk[4][0] && !n.kb_vk[5][0]) {      /* written before F and G pressed the sticks in: they do now, unless used */
         int used = 0;
         for (int i = 0; i < 24; i++) for (int k = 0; k < KB_KEYS; k++) used |= n.kb_vk[i][k] == 'F' || n.kb_vk[i][k] == 'G';
         if (!used) { n.kb_vk[4][0] = 'G'; n.kb_vk[5][0] = 'F'; }
     }
+    /* a game with keys of its own: a file that still holds the common ones (written before there were any, or just now) gets them */
+    int own = is_3dworld() && n.kb_scheme != 3 && !memcmp(n.kb_vk, g_kb_default, sizeof n.kb_vk);
+    if (own) memcpy(n.kb_vk, kb_def(), sizeof n.kb_vk);
     strcpy(n.path, g_cfg.path);
     n.mtime = mt;
     {   const char *l = getenv("SSBU_PAD_LAYOUT");
         if (l && l[0]) n.def.layout = !_stricmp(l, "label") || !_stricmp(l, "labels") ? 1 : 0; }
     g_cfg = n;
+    if (own) kb_write();
 }
 
 /* ================================================================ devices */
@@ -964,6 +996,7 @@ static void vj_clear(SDL_Joystick *j, int n_btn, int n_ax) { for (int i = 0; i <
 static void write_text(const char *path, const char *text) { FILE *f = fopen(path, "wb"); if (f) { fputs(text, f); fclose(f); } }
 static int near_(int a, int b, int tol) { return abs(a - b) <= tol; }
 
+void nnpad_vk_name(int vk, char *o, int n);
 int nnpad_selftest(const NnHidHooks *h) {
     char path[MAX_PATH], guid0[40];
     SDL_JoystickID id[10];
@@ -1354,10 +1387,30 @@ int nnpad_selftest(const NnHidHooks *h) {
                            "LSTICK_LEFT = LEFT\nLSTICK_UP = UP\nLSTICK_RIGHT = RIGHT\nLSTICK_DOWN = DOWN\nRSTICK_LEFT = F\nRSTICK_UP = T\nRSTICK_RIGHT = H\nRSTICK_DOWN = P\n";
         int up = 1, kept = 1;
         cfg_defaults(&kc); cfg_parse(&kc, t2);
-        if (!kc.kb_scheme) { int old = 1; for (int i = 0; i < 24; i++) old &= (kc.kb_vk[i][0] == g_kb_old[i] || (i >= 20 && !kc.kb_vk[i][0])) && !kc.kb_vk[i][1]; up = old; }
+        if (!kc.kb_scheme) up = kb_is_old(&kc);
         cfg_defaults(&kc); cfg_parse(&kc, t3);
-        if (!kc.kb_scheme) { int old = 1; for (int i = 0; i < 24; i++) old &= (kc.kb_vk[i][0] == g_kb_old[i] || (i >= 20 && !kc.kb_vk[i][0])) && !kc.kb_vk[i][1]; kept = !old; }
+        if (!kc.kb_scheme) kept = !kb_is_old(&kc);
         check(up && kept, "keyboard: an untouched old [keyboard] gets the PC keys, a changed one is kept");
+    }
+
+    /* ---- mouse buttons and signs by name, and one key for one button */
+    {   static Cfg kc;
+        static char t1[] = "[keyboard]\nscheme = pc3\nY = MOUSE1, Y, R\nZR = mouse2\nL = COMMA, SEMICOLON\n";
+        cfg_defaults(&kc); cfg_parse(&kc, t1);
+        check(kc.kb_scheme == 3 && kc.kb_vk[3][0] == VK_LBUTTON && kc.kb_vk[3][2] == 'R' && kc.kb_vk[9][0] == VK_RBUTTON && kc.kb_vk[6][0] == 0xbc && kc.kb_vk[6][1] == 0xba,
+              "keyboard: mouse buttons and signs have names (MOUSE1, COMMA)");
+        int same = 1;
+        for (int vk = 1; vk < 256; vk++) { char nm[24]; nnpad_vk_name(vk, nm, sizeof nm); if (parse_vk(nm) != vk) { same = 0; printf("  key 0x%02X is written as %s and read as 0x%02X\n", vk, nm, parse_vk(nm)); } }
+        check(same, "keyboard: every key is read back as it was written");
+        nnpad_kb_reset_all();
+        nnpad_kb_bind(0, 'Q');                         /* L's only key: L gets what A had */
+        int a = g_cfg.kb_vk[0][0] == 'Q' && !g_cfg.kb_vk[0][1] && g_cfg.kb_vk[6][0] == VK_RETURN && !g_cfg.kb_vk[6][1];
+        nnpad_kb_bind(0, 'M');                         /* X's second key: X keeps its first */
+        a = a && g_cfg.kb_vk[0][0] == 'M' && g_cfg.kb_vk[2][0] == 'X' && !g_cfg.kb_vk[2][1];
+        nnpad_kb_bind(6, 0);
+        check(a && !g_cfg.kb_vk[6][0] && !nnpad_kb_uses(VK_RETURN), "keyboard: a key taken from another button leaves it, which gets the old key when it has no other");
+        nnpad_kb_reset_all();
+        check(!memcmp(g_cfg.kb_vk, kb_def(), sizeof g_cfg.kb_vk), "keyboard: back to the default");
     }
 
     /* ---- clean up */
@@ -1390,16 +1443,25 @@ void nnpad_vk_name(int vk, char *o, int n) {         /* the spelling parse_vk re
     }
     if (vk >= VK_F1 && vk <= VK_F12) { snprintf(o, (size_t)n, "F%d", vk - VK_F1 + 1); return; }
     if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) { snprintf(o, (size_t)n, "NUM%d", vk - VK_NUMPAD0); return; }
+    for (size_t i = 0; i < sizeof g_vk_word / sizeof g_vk_word[0]; i++) if (g_vk_word[i].vk == vk) { snprintf(o, (size_t)n, "%s", g_vk_word[i].s); return; }
     snprintf(o, (size_t)n, "0x%02X", vk);
 }
-void nnpad_kb_text(int idx, char *o, int n) {         /* all keys of a target, as shown: "ENTER / SPACE" */
-    char nm[16];
+static void vk_show(int vk, char *o, int n) {        /* as a person reads it: "Left click", "Space", "Num 4" */
+    for (size_t i = 0; i < sizeof g_vk_word / sizeof g_vk_word[0]; i++) if (g_vk_word[i].vk == vk) { snprintf(o, (size_t)n, "%s", g_vk_word[i].show); return; }
+    if (vk == VK_PRIOR || vk == VK_NEXT) { snprintf(o, (size_t)n, vk == VK_PRIOR ? "Page up" : "Page down"); return; }
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) { snprintf(o, (size_t)n, "Num %d", vk - VK_NUMPAD0); return; }
+    if (vk == VK_ADD || vk == VK_SUBTRACT) { snprintf(o, (size_t)n, vk == VK_ADD ? "Num +" : "Num -"); return; }
+    nnpad_vk_name(vk, o, n);
+    for (int i = 1; o[0] && o[i]; i++) if (o[i] >= 'A' && o[i] <= 'Z') o[i] += 32;
+}
+void nnpad_kb_text(int idx, char *o, int n) {         /* all keys of a target, as shown: "Enter / Space" */
+    char nm[24];
     int at = 0;
     o[0] = 0;
     for (int k = 0; k < KB_KEYS && at < n - 1; k++) {
         int vk = nnpad_kb_vk_at(idx, k);
         if (!vk) continue;
-        nnpad_vk_name(vk, nm, sizeof nm);
+        vk_show(vk, nm, sizeof nm);
         at += snprintf(o + at, (size_t)(n - at), "%s%s", at ? " / " : "", nm);
     }
     if (!at) snprintf(o, (size_t)n, "none");
@@ -1407,8 +1469,8 @@ void nnpad_kb_text(int idx, char *o, int n) {         /* all keys of a target, a
 int nnpad_kb_player_cfg(void) { nnpad_kb_vk(0); return g_cfg.kb_player; }      /* -2 auto, -1 none, 0..7 (the file's value) */
 static void kb_write(void) {                          /* lock held */
     char body[2048], nm[16];
-    int o = snprintf(body, sizeof body, "; written by the settings menu (F1); key names: a letter or digit, LEFT UP RIGHT DOWN ENTER BACKSPACE SPACE TAB ESC SHIFT CTRL ALT = - NUM+ NUM- PAGEUP PAGEDOWN F1..F12 NUM0..NUM9, 0x.. or none; several keys with commas\r\n");
-    o += snprintf(body + o, sizeof body - (size_t)o, "player = %s\r\nscheme = pc2\r\n", g_cfg.kb_player == -2 ? "auto" : g_cfg.kb_player == -1 ? "none" : (snprintf(nm, sizeof nm, "%d", g_cfg.kb_player + 1), nm));
+    int o = snprintf(body, sizeof body, "; written by the settings menu (F1); key names: a letter or digit, LEFT UP RIGHT DOWN ENTER BACKSPACE SPACE TAB ESC SHIFT CTRL ALT = - NUM+ NUM- PAGEUP PAGEDOWN INSERT DELETE HOME END COMMA PERIOD SLASH F1..F12 NUM0..NUM9 MOUSE1 (left) MOUSE2 (right) MOUSE3 (middle) MOUSE4 MOUSE5, 0x.. or none; several keys with commas\r\n");
+    o += snprintf(body + o, sizeof body - (size_t)o, "player = %s\r\nscheme = pc3\r\n", g_cfg.kb_player == -2 ? "auto" : g_cfg.kb_player == -1 ? "none" : (snprintf(nm, sizeof nm, "%d", g_cfg.kb_player + 1), nm));
     for (int i = 0; i < 24 && o < (int)sizeof body - 96; i++) {
         o += snprintf(body + o, sizeof body - (size_t)o, "%s = ", g_kbn[i]);
         int any = 0;
@@ -1419,10 +1481,24 @@ static void kb_write(void) {                          /* lock held */
     g_cfg.mtime = file_mtime(g_cfg.path);             /* what is in memory is what was written: no reload needed */
     say("nn::pad: [keyboard] of %s written (settings menu)\n", g_cfg.path);
 }
+int nnpad_kb_uses(int vk) {                           /* a key (or mouse button) some target has */
+    nnpad_kb_vk(0);
+    for (int i = 0; i < 24; i++) for (int k = 0; k < KB_KEYS; k++) if (g_cfg.kb_vk[i][k] == vk) return 1;
+    return 0;
+}
+/* One key presses one button: the target that had it loses it, and gets this one's old key when it has no other left. */
 void nnpad_kb_bind(int idx, int vk) {
     if (idx < 0 || idx >= 24) return;
     nnpad_kb_vk(0);
     lock();
+    int was = g_cfg.kb_vk[idx][0];
+    for (int i = 0; vk && i < 24; i++) {
+        int n = 0, had = 0, *q = g_cfg.kb_vk[i];
+        if (i == idx) continue;
+        for (int k = 0; k < KB_KEYS; k++) if (q[k] == vk) had = 1; else if (q[k]) q[n++] = q[k];
+        while (had && n < KB_KEYS) q[n++] = 0;
+        if (had && !q[0] && was != vk) q[0] = was;
+    }
     memset(g_cfg.kb_vk[idx], 0, sizeof g_cfg.kb_vk[idx]);
     g_cfg.kb_vk[idx][0] = vk;
     kb_write();
@@ -1659,12 +1735,13 @@ void nnpad_player_assign(int index, int player) {
     }
     unlock();
 }
-int nnpad_kb_default(int idx) { return idx >= 0 && idx < 24 ? g_kb_default[idx][0] : 0; }      /* U1: the built-in key of a target (the first) */
+int nnpad_kb_default(int idx) { return idx >= 0 && idx < 24 ? kb_def()[idx][0] : 0; }      /* U1: the built-in key of a target (the first) */
 void nnpad_kb_reset(int idx) {                        /* U1: a target back to all its built-in keys */
     if (idx < 0 || idx >= 24) return;
     nnpad_kb_vk(0);
     lock();
-    memcpy(g_cfg.kb_vk[idx], g_kb_default[idx], sizeof g_cfg.kb_vk[idx]);
+    memcpy(g_cfg.kb_vk[idx], kb_def()[idx], sizeof g_cfg.kb_vk[idx]);
     kb_write();
     unlock();
 }
+void nnpad_kb_reset_all(void) { nnpad_kb_vk(0); lock(); memcpy(g_cfg.kb_vk, kb_def(), sizeof g_cfg.kb_vk); kb_write(); unlock(); }

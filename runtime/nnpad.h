@@ -29,6 +29,9 @@ int  nnpad_keyboard_player(void);                /* 0..7, -1 = nobody; fixed onc
 int  nnpad_kb_vk(int idx);                       /* configured virtual key: 0..15 = Pro buttons, 16..19 = left stick left/up/right/down, 20..23 = right stick; 0 = unbound */
 int  nnpad_kb_vk_at(int idx, int k);             /* its k-th key (a target can have up to 3: "A = ENTER, SPACE"); 0 = none */
 void nnpad_kb_text(int idx, char *o, int n);     /* all its keys as shown: "ENTER / SPACE" */
+void nnpad_kb_reset_all(void);
+int  nnpad_kb_uses(int vk);                      /* a target has this key or mouse button */
+const char *nnpad_target_hint(int target);       /* what it does in this game, "" = not known */
 void nnpad_kb_reset(int idx);                    /* back to all its built-in keys */
 int  nnpad_tool(int argc, char **argv);          /* --pad-test / --pad-map <n> / SSBU_PAD_TEST: returns the exit code, or -1 if this is no tool request */
 

@@ -17,7 +17,7 @@
 
 int nnpad_glyph_style(void);                       /* nnpad_sdl.c */
 int nnpad_kb_serial(void);                         /* nnpad_sdl.c: moves when the keyboard's bindings change */
-const char *nnfontll_key_text(int target, char *b);      /* nnfontll.c: what is printed on the key bound to a pad target; a byte 1..8: a sign */
+const char *nnfontll_key_text(int target, char *b);      /* nnfontll.c: what is printed on the key bound to a pad target; a byte 1..11: a sign */
 int nnfontll_key_sign(int sign, double cx, double cy, double r, uint8_t **bits, int *w, int *h, int *lo_x, int *hi_y);
 
 typedef struct { uint32_t at; uint8_t was[8], now[8]; } Blk;      /* at: byte offset in the layer's rows of blocks */
@@ -177,7 +177,7 @@ static void key(Draw *d, double cx, double cy, double r, double rim, const char 
         if (c > d->cap[y * d->w + x]) d->cap[y * d->w + x] = c;
         if (e > d->edge[y * d->w + x]) d->edge[y * d->w + x] = e;
     }
-    if ((uint8_t)t[0] > 8) { letters(d, t, cx, cy, r); return; }
+    if ((uint8_t)t[0] > 11) { letters(d, t, cx, cy, r); return; }
     uint8_t *bits; int w, h, lx, hy;
     if (!nnfontll_key_sign(t[0], cx, -cy, r, &bits, &w, &h, &lx, &hy)) return;      /* (its y goes up: texel row k there is row -k - 1 here) */
     for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) {

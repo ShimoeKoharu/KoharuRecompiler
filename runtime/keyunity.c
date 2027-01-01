@@ -16,7 +16,7 @@
 
 int nnpad_glyph_style(void);                       /* nnpad_sdl.c */
 int nnpad_kb_serial(void);                         /* nnpad_sdl.c: moves when the keyboard's bindings change */
-const char *nnfontll_key_text(int target, char *b);      /* nnfontll.c: what is printed on the key bound to a pad target; a byte 1..8: a sign */
+const char *nnfontll_key_text(int target, char *b);      /* nnfontll.c: what is printed on the key bound to a pad target; a byte 1..11: a sign */
 int nnfontll_key_sign(int sign, double cx, double cy, double r, uint8_t **bits, int *w, int *h, int *lo_x, int *hi_y);
 int hook_install(uint64_t addr, void (*repl)(Ctx *, void *), void *user, ImportFn *orig);      /* fighter_sdk/hook_host.c */
 
@@ -64,7 +64,7 @@ static double round_box(double x, double y, double h, double c) {      /* distan
     return hypot(ax > 0 ? ax : 0, ay > 0 ? ay : 0) + (ax > ay ? (ax < 0 ? ax : 0) : (ay < 0 ? ay : 0)) - c;
 }
 static void key(float *o, int n, double cx, double cy, double r, const char *t) {
-    int len = (int)strlen(t), sign = (uint8_t)t[0] <= 8, sw = 0, sh = 0, sx = 0, sy = 0;
+    int len = (int)strlen(t), sign = (uint8_t)t[0] <= 11, sw = 0, sh = 0, sx = 0, sy = 0;
     uint8_t *bits = NULL;
     const char *g[8];
     double lo[8], hi[8], at[8], wide = 0, thick = 1.15;
@@ -214,7 +214,7 @@ static void text_hook(Ctx *c, void *user) {
         else if (t->len == 2 && t->s[0] == 'Z' && (t->s[1] == 'L' || t->s[1] == 'R')) at = t->s[1] == 'L' ? 6 : 7;
     }
     if (at >= 0 && (own != style || (style == 1 && made != serial))) {
-        static const char *const sign[] = {"", "Enter", "Space", "Back", "Tab", "Left", "Up", "Right", "Down"};
+        static const char *const sign[] = {"", "Enter", "Space", "Back", "Tab", "Left", "Up", "Right", "Down", "LMB", "RMB", "MMB"};
         if (made != serial) {
             uint64_t cls = rd64(s);
             int n = 0;
@@ -222,9 +222,9 @@ static void text_hook(Ctx *c, void *user) {
                 char b[16], out[41];
                 const char *k = nnfontll_key_text(target[i], b);
                 if (!k || !k[0]) k = name[i];
-                if ((uint8_t)k[0] <= 8) k = sign[(int)k[0]];
+                if ((uint8_t)k[0] <= 11) k = sign[(int)k[0]];
                 int len = (int)strlen(k);
-                if (len > 1) snprintf(out, sizeof out, "<size=%d%%>%s</size>", len > 3 ? 42 : 58, k); else snprintf(out, sizeof out, "%s", k);      /* (a word in the room of a letter) */
+                if (len > 1) snprintf(out, sizeof out, "<size=%d%%>%s</size>", len > 3 || strchr(k, 'M') ? 42 : 58, k); else snprintf(out, sizeof out, "%s", k);      /* (a word in the room of a letter) */
                 str_put(&g_str[1][i], cls, out); str_put(&g_str[0][i], cls, name[i]);
                 n++;
             }

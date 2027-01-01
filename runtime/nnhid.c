@@ -575,6 +575,20 @@ static volatile LONG g_test_vk, g_test_polls;
 static volatile LONG64 g_test_seen;
 void nnhid_test_key(int vk) { InterlockedExchange(&g_test_polls, 0); InterlockedExchange64(&g_test_seen, 0); InterlockedExchange(&g_test_vk, vk); }
 long nnhid_test_result(uint64_t *buttons) { *buttons = (uint64_t)g_test_seen; return g_test_polls; }
+/* TEST ONLY, TOMO_KEYS="<ms>:<vk>[/<held ms>] ...": keys and mouse buttons (Windows codes, 0x1 = left click) as if pressed, through the bindings. */
+static int test_keys(int vk) {
+    static const char *spec = (const char *)-1; static ULONGLONG t0;
+    if (spec == (const char *)-1) spec = getenv("TOMO_KEYS");
+    if (!spec || !vk) return 0;
+    if (!t0) t0 = GetTickCount64();
+    const long now = (long)(GetTickCount64() - t0);
+    for (const char *p = spec; p && *p; p = strchr(p, ' '), p = p ? p + 1 : NULL) {
+        char *e; long at = strtol(p, &e, 0), held = 120; int k = *e == ':' ? (int)strtol(e + 1, &e, 0) : 0;
+        if (*e == '/') held = strtol(e + 1, &e, 0);
+        if (k == vk && now >= at && now < at + held) return 1;
+    }
+    return 0;
+}
 /* Player 1 gets the test scripts (SSBU_PRESS / SSBU_SCRIPT / SSBU_SEQ); the keyboard's player gets the real keys. */
 static int key_for(uint32_t id, int vk, int kbidx) {         /* vk = the fixed key of the test scripts; kbidx = which configurable binding (controllers.ini) the real keyboard uses */
     int down = 0;
@@ -583,7 +597,11 @@ static int key_for(uint32_t id, int vk, int kbidx) {         /* vk = the fixed k
     if (!down && (int)id == g_keyboard_player && !input_held()) {
         for (int k = 0; k < 3 && !down; k++) {                     /* any of the target's keys (controllers.ini "A = ENTER, SPACE") */
             int real = sdl_on() ? nnpad_kb_vk_at(kbidx, k) : k ? 0 : vk;
+#ifdef _WIN32
+            if ((real == VK_LBUTTON || real == VK_RBUTTON) && GetSystemMetrics(SM_SWAPBUTTON)) real ^= 3;      /* (the state is of the button under the finger, a binding is what it does) */
+#endif
             down = real && keyboard_ours() && (GetAsyncKeyState(real) & 0x8000) != 0;
+            if (!down && test_keys(real)) down = 1;
             if (!down && g_test_vk && real == g_test_vk) down = 1;  /* U1 test only (nnhid_test_key) */
         }
     }
@@ -786,6 +804,10 @@ static void mouse_poll(uint64_t *buttons, int *lx, int *ly, int *rx, int *ry) {
     if (in < 0) {                                  /* graphics.ini mouse = on only (off by default: user, 2026-10-30) */
         int gfx_mouse(void); int on = gfx_mouse();
         in = on && !scripted_run() && !input_held() && display_mouse(&x, &y, &b); wheel = scripted_run() ? 0 : display_mouse_wheel();
+        if (in && g_keyboard_player == 0 && sdl_on()) {      /* a mouse button bound to a button of the game is that, not the hand's A / B */
+            static const int vk[3] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON};
+            for (int i = 0; i < 3; i++) if ((b >> i & 1) && nnpad_kb_uses(vk[i])) b &= ~(1 << i);
+        }
         if (!on) { wheel = 0; if (g_mouse_on) InterlockedExchange(&g_mouse_on, 0); }
     }
     if ((long long)*lx * *lx + (long long)*ly * *ly > (long long)(STICK_MAX / 4) * (STICK_MAX / 4)) InterlockedExchange(&g_mouse_on, 0);      /* a stick takes over */

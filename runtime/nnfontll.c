@@ -803,9 +803,10 @@ static int key_target(const FontData *f, uint32_t code) {      /* the target an 
     if (!f->shared && code == 0xe105u) return 5;
     return -1;
 }
-static const char *key_text(int vk, char *b) {    /* what is printed on the key; "\1".."\x8": a sign (key_sign); NULL: not known */
+static const char *key_text(int vk, char *b) {    /* what is printed on the key; "\1".."\xb": a sign (key_sign); NULL: not known */
     static const struct { int vk; const char *s; } t[] = {
         {VK_RETURN, "\1"}, {VK_SPACE, "\2"}, {VK_BACK, "\3"}, {VK_TAB, "\4"}, {VK_LEFT, "\5"}, {VK_UP, "\6"}, {VK_RIGHT, "\7"}, {VK_DOWN, "\x8"},
+        {VK_LBUTTON, "\x9"}, {VK_RBUTTON, "\xa"}, {VK_MBUTTON, "\xb"}, {VK_XBUTTON1, "M4"}, {VK_XBUTTON2, "M5"}, {VK_INSERT, "Ins"}, {VK_DELETE, "Del"}, {VK_HOME, "Home"}, {VK_END, "End"},
         {VK_SHIFT, "Shift"}, {VK_ESCAPE, "Esc"}, {VK_CONTROL, "Ctrl"}, {VK_MENU, "Alt"}, {VK_PRIOR, "PgUp"}, {VK_NEXT, "PgDn"},
         {VK_OEM_PLUS, "="}, {VK_OEM_MINUS, "-"}, {VK_ADD, "+"}, {VK_SUBTRACT, "-"}, {0xbc, ","}, {0xbe, "."}, {0xbf, "/"}, {0xba, ";"}, {0xde, "'"}, {0xdb, "["}, {0xdd, "]"}, {0xdc, "\\"}, {0xc0, "`"}};
     if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) { b[0] = (char)vk; b[1] = 0; return b; }
@@ -814,8 +815,8 @@ static const char *key_text(int vk, char *b) {    /* what is printed on the key;
     for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) if (t[i].vk == vk) return t[i].s;
     return NULL;
 }
-static void key_stroke(Path *p, double cx, double cy, double r, const double (*pt)[2], int n, int turn) {      /* a line with round ends through n points (units of r), turned by quarters */
-    const double w = .1 * r;
+static void key_stroke(Path *p, double cx, double cy, double r, const double (*pt)[2], int n, int turn, double half) {      /* a line with round ends through n points (units of r), turned by quarters */
+    const double w = half * r;
     for (int i = 0; i + 1 < n; i++) {
         double q[2][2];
         for (int k = 0; k < 2; k++) {
@@ -834,10 +835,21 @@ static void key_sign(Path *p, int sign, double cx, double cy, double r) {
     static const double space[4][2] = {{-.5, .12}, {-.5, -.2}, {.5, -.2}, {.5, .12}};
     static const double shaft[2][2] = {{.46, 0}, {-.42, 0}}, head[3][2] = {{-.12, .32}, {-.46, 0}, {-.12, -.32}};
     static const double tab[2][2] = {{.3, 0}, {-.46, 0}}, tab_h[3][2] = {{.02, .3}, {.3, 0}, {.02, -.3}}, tab_b[2][2] = {{.5, .34}, {.5, -.34}};
-    if (sign == 1) { key_stroke(p, cx, cy, r, enter, 3, 0); key_stroke(p, cx, cy, r, enter_h, 3, 0); }
-    else if (sign == 2) key_stroke(p, cx, cy, r, space, 4, 0);
-    else if (sign == 4) { key_stroke(p, cx, cy, r, tab, 2, 0); key_stroke(p, cx, cy, r, tab_h, 3, 0); key_stroke(p, cx, cy, r, tab_b, 2, 0); }
-    else { int turn = sign == 3 ? 0 : sign - 5; key_stroke(p, cx, cy, r, shaft, 2, turn); key_stroke(p, cx, cy, r, head, 3, turn); }      /* backspace, left, up, right, down */
+    if (sign >= 9) {                              /* a mouse with its left / right button or its wheel filled */
+        static const double body[13][2] = {{-.46, .1}, {-.46, .3}, {-.38, .52}, {-.18, .66}, {.18, .66}, {.38, .52}, {.46, .3}, {.46, -.3}, {.34, -.56}, {.14, -.66}, {-.14, -.66}, {-.34, -.56}, {-.46, -.3}};
+        static const double close[2][2] = {{-.46, -.3}, {-.46, .1}}, line[2][2] = {{-.46, .06}, {.46, .06}}, mid[2][2] = {{0, .06}, {0, .66}}, wheel[2][2] = {{0, .22}, {0, .48}};
+        static const double left[6][2] = {{0, .06}, {0, .66}, {-.18, .66}, {-.38, .52}, {-.46, .3}, {-.46, .06}};
+        key_stroke(p, cx, cy, r, body, 13, 0, .07); key_stroke(p, cx, cy, r, close, 2, 0, .07); key_stroke(p, cx, cy, r, line, 2, 0, .07);
+        if (sign == 11) { key_stroke(p, cx, cy, r, wheel, 2, 0, .13); return; }
+        key_stroke(p, cx, cy, r, mid, 2, 0, .07);
+        for (int i = 0; i < 6; i++) { const double *q = left[sign == 9 ? i : 5 - i]; path_point(p, cx + r * (sign == 9 ? q[0] : -q[0]), cy + r * q[1]); }      /* counter-clockwise, as the strokes */
+        path_close(p);
+        return;
+    }
+    if (sign == 1) { key_stroke(p, cx, cy, r, enter, 3, 0, .1); key_stroke(p, cx, cy, r, enter_h, 3, 0, .1); }
+    else if (sign == 2) key_stroke(p, cx, cy, r, space, 4, 0, .1);
+    else if (sign == 4) { key_stroke(p, cx, cy, r, tab, 2, 0, .1); key_stroke(p, cx, cy, r, tab_h, 3, 0, .1); key_stroke(p, cx, cy, r, tab_b, 2, 0, .1); }
+    else { int turn = sign == 3 ? 0 : sign - 5; key_stroke(p, cx, cy, r, shaft, 2, turn, .1); key_stroke(p, cx, cy, r, head, 3, turn, .1); }      /* backspace, left, up, right, down */
 }
 static FontData *key_font(void) {                 /* the game's lettering (the boldest), else any font with letters */
     FontData *best = NULL;
@@ -888,7 +900,7 @@ static void key_cap(Path *cap, Path *label, double cx, double cy, double r, cons
         for (int k = 0; k <= 8; k++) { double g = (q + k / 8.0) * 1.5707963267948966; path_point(cap, ox + c * cos(g), oy + c * sin(g)); }
     }
     path_close(cap);
-    if (t[0] <= 8) key_sign(label, t[0], cx, cy, r); else key_letters(label, t, cx, cy, r);
+    if (t[0] <= 11) key_sign(label, t[0], cx, cy, r); else key_letters(label, t, cx, cy, r);
 }
 /* For fonts that are pictures (keyfont.c): the text or sign on the key bound to a pad target, and a sign's picture (free it). */
 const char *nnfontll_key_text(int target, char *b) { return key_text(nnpad_kb_vk(target), b); }

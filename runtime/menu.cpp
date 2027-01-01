@@ -134,6 +134,7 @@ extern "C" void menu_assert_fail(const char *what, const char *file, int line) {
 }
 
 /* the window's messages, queued by the window thread, read by the render thread */
+static int g_capture = -1;                     /* a keyboard target waiting for its new key or mouse button */
 enum { EV_MOVE = 1, EV_BTN, EV_WHEEL, EV_KEY, EV_CHAR };
 struct Ev { int type, a, b; };
 static CRITICAL_SECTION g_qcs;
@@ -170,7 +171,9 @@ extern "C" int menu_wndproc(void *hwnd, unsigned m, uintptr_t w, intptr_t l) {
     case WM_RBUTTONDOWN: case WM_RBUTTONUP: q_push(EV_BTN, 1, m == WM_RBUTTONDOWN); return 1;
     case WM_MBUTTONDOWN: case WM_MBUTTONUP: q_push(EV_BTN, 2, m == WM_MBUTTONDOWN); return 1;
     case WM_MOUSEWHEEL: q_push(EV_WHEEL, GET_WHEEL_DELTA_WPARAM(w), 0); return 1;
-    case WM_KEYDOWN: case WM_KEYUP: q_push(EV_KEY, (int)w, m == WM_KEYDOWN); return 1;
+    case WM_XBUTTONDOWN: case WM_XBUTTONUP: q_push(EV_BTN, HIWORD(w) == 2 ? 4 : 3, m == WM_XBUTTONDOWN); return 1;
+    case WM_KEYDOWN: case WM_KEYUP: if (m == WM_KEYDOWN && (l & (1 << 30)) && g_capture >= 0) return 1;      /* (the key that began the waiting, still held) */
+        q_push(EV_KEY, (int)w, m == WM_KEYDOWN); return 1;
     case WM_CHAR: q_push(EV_CHAR, (int)w, 0); return 1;      /* the window is a Unicode one: UTF-16 */
     }
     return 0;
@@ -241,7 +244,7 @@ static bool SDLCALL menu_sdl_watch(void *user, SDL_Event *e) {
             return true;
         }
         if (!g_open) return true;
-        if (vk) q_push(EV_KEY, vk, down);
+        if (vk && !(down && e->key.repeat && g_capture >= 0)) q_push(EV_KEY, vk, down);      /* (the key that began the waiting, still held) */
         return true; }
     case SDL_EVENT_TEXT_INPUT: {                     /* UTF-8: one EV_CHAR per character (a code point, not UTF-16 as on Windows) */
         if ((!g_open && !osk_up()) || !e->text.text) return true;
@@ -257,7 +260,7 @@ static bool SDLCALL menu_sdl_watch(void *user, SDL_Event *e) {
         if (g_open && !osk_active()) q_push(EV_MOVE, (int)(e->motion.x * g_sdl_density), (int)(e->motion.y * g_sdl_density));
         return true;
     case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
-        int b = e->button.button == SDL_BUTTON_LEFT ? 0 : e->button.button == SDL_BUTTON_RIGHT ? 1 : e->button.button == SDL_BUTTON_MIDDLE ? 2 : -1;
+        int b = e->button.button == SDL_BUTTON_LEFT ? 0 : e->button.button == SDL_BUTTON_RIGHT ? 1 : e->button.button == SDL_BUTTON_MIDDLE ? 2 : e->button.button == SDL_BUTTON_X1 ? 3 : e->button.button == SDL_BUTTON_X2 ? 4 : -1;
         if (g_open && !osk_active() && b >= 0) q_push(EV_BTN, b, e->type == SDL_EVENT_MOUSE_BUTTON_DOWN);
         return true; }
     case SDL_EVENT_MOUSE_WHEEL: {
@@ -476,7 +479,7 @@ static void dlc_save(void) {
 }
 
 /* ------------------------------------------------------------------ the ImGui side */
-static int g_im_ready, g_section, g_section_req = -1, g_capture = -1;
+static int g_im_ready, g_section, g_section_req = -1;
 static ImFont *g_ft_title, *g_ft_row, *g_ft_small;      /* the game-styled screen (draw_tomo) */
 static int g_have_keys;
 static float g_base_h;
@@ -821,7 +824,7 @@ static void sec_controls(void) {
         ImGui::TextDisabled("changes are saved for: %s", g_ctl_scope ? "its kind (a profile used whenever one is connected)" : "this controller (its GUID)");
     }
     ImGui::TextDisabled("%s   %s", nnpad_config_path(), k_display_order_note);
-    if (g_capture >= 0) ImGui::TextColored(ImVec4(1, 0.8f, 0.2f, 1), "Press the KEY for %s ... %d s (Esc or B on a controller = cancel)", k_target_label[g_capture], (int)((CAPTURE_MS - (GetTickCount64() - g_cap_t0)) / 1000) + 1);
+    if (g_capture >= 0) ImGui::TextColored(ImVec4(1, 0.8f, 0.2f, 1), "Press the KEY for %s ... %d s (F1 or B on a controller = cancel)", k_target_label[g_capture], (int)((CAPTURE_MS - (GetTickCount64() - g_cap_t0)) / 1000) + 1);
     if (g_pcap >= 0) ImGui::TextColored(ImVec4(1, 0.8f, 0.2f, 1), "Press the BUTTON or push the STICK / TRIGGER for %s ... %d s (Esc or Home = cancel)", k_target_label[g_pcap], (int)((CAPTURE_MS - (GetTickCount64() - g_cap_t0)) / 1000) + 1);
     float tbl_h = ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * (dv ? 7.4f : 4.6f);
     if (tbl_h < ImGui::GetFrameHeight() * 4) tbl_h = ImGui::GetFrameHeight() * 4;
@@ -1654,7 +1657,7 @@ extern "C" double display_refresh_hz(void);
 extern "C" int display_rate_choice(void);
 extern "C" void tomo_save_now(void);
 extern "C" int tomo_save_state(void);
-enum { T_SCREEN, T_SIZE, T_RES, T_UPSCALE, T_SHARP, T_FRAMEGEN, T_WIDE, T_FPS, T_VSYNC, T_RENDER, T_VOLUME, T_LANG, T_FF, T_FASTM, T_CTRL, T_MOUSE, T_SAVE, T_QUIT, T_N };
+enum { T_SCREEN, T_SIZE, T_RES, T_CTRL, T_UPSCALE, T_SHARP, T_FRAMEGEN, T_WIDE, T_FPS, T_VSYNC, T_RENDER, T_VOLUME, T_LANG, T_FF, T_FASTM, T_MOUSE, T_SAVE, T_QUIT, T_N };
 enum { A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK };
 static int t_shown(int row) {
     if (row == T_FPS && !display_rate_choice()) return 0;      /* the other games have one frame rate, their own */
@@ -1675,13 +1678,13 @@ static const int k_vsync_order[] = {5, 4, 0, 1, 2};      /* auto, display, clock
 static const char *const k_vsync_name[] = {"Steady clock", "On", "Off (may tear)", "Mailbox", "Follow the monitor", "Automatic"};
 static const char *const k_window_name[] = {"Window", "Borderless", "Full screen"};
 static const char *const k_renderer_name[] = {"Vulkan", "OpenGL (NVIDIA cards)", "Automatic"};
-static const char *const k_tlabel[T_N] = {"Screen", "Window size", "Resolution", "Upscaling", "Sharpening", "Frame generation", "Widescreen", "Frame rate", "Vsync", "Renderer", "Volume", "Language",
+static const char *const k_tlabel[T_N] = {"Screen", "Window size", "Resolution", "Controls (change the keys)", "Upscaling", "Sharpening", "Frame generation", "Widescreen", "Frame rate", "Vsync", "Renderer", "Volume", "Language",
 #ifdef __ANDROID__
     "Fast-forward (both sticks)",
 #else
     "Fast-forward (Tab or both sticks)",
 #endif
-    "Faster menus and loading", "Controls", "Mouse controls", "Save now", "Quit to desktop"};
+    "Faster menus and loading", "Mouse controls", "Save now", "Quit to desktop"};
 static int g_t_ff;
 static int g_t_page;                           /* 0 PC Settings, 1 Controls (tc_*) */
 static void tc_open(void);
@@ -1810,8 +1813,9 @@ static void t_pad(uint64_t b, uint64_t down) {  /* the pads: A / B, and the d-pa
  * buttons with what drives each now (in the pad's own names), and "Back to the default". A on a button waits for the
  * new one (6 s; Home or Esc cancels), the same capture as the old Controls page (capture_tick); a pad's binding goes to
  * its [type ...] profile in controllers.ini, so it holds for every controller of that kind. */
-static const int k_tc_target[] = {0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 4, 5, 13, 15, 12, 14};      /* A B X Y L R ZL ZR + - LS RS, d-pad up down left right */
-static const char *const k_tc_label[] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "+ (Plus)", "- (Minus)", "Left stick click", "Right stick click",
+static const int k_tc_target[] = {0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 17, 19, 16, 18, 21, 23, 20, 22, 4, 5, 13, 15, 12, 14};      /* A B X Y L R ZL ZR + -, the sticks' up down left right, LS RS, d-pad up down left right */
+static const char *const k_tc_label[] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "+ (Plus)", "- (Minus)", "Left stick up", "Left stick down", "Left stick left", "Left stick right",
+    "Right stick up", "Right stick down", "Right stick left", "Right stick right", "Left stick click", "Right stick click",
     "D-pad up", "D-pad down", "D-pad left", "D-pad right"};
 enum { TC_DEV = 0, TC_FIRST = 1, TC_RESET = 1 + (int)(sizeof k_tc_target / sizeof k_tc_target[0]), TC_N };
 static int g_tc_sel, g_tc_top, g_tc_dev = -2;     /* g_tc_dev: -2 player 1's pad (or the keyboard), -1 the keyboard, else a pad's index */
@@ -1850,11 +1854,11 @@ static void tc_value(int row, char *v, int n) {
     int target = k_tc_target[row - TC_FIRST];
     if ((d && g_pcap == target) || (!d && g_capture == target)) {
         int left = (int)((CAPTURE_MS - (GetTickCount64() - g_cap_t0)) / 1000) + 1;
-        snprintf(v, (size_t)n, d ? "Press a button... %d" : "Press a key... %d", left);
+        snprintf(v, (size_t)n, d ? "Press a button... %d" : "Press a key or click... %d", left);
         return;
     }
     char t[96];
-    if (!d) { nnpad_kb_text(target, t, sizeof t); snprintf(v, (size_t)n, "%s", t[0] ? t : "none"); return; }
+    if (!d) { nnpad_kb_text(target, t, sizeof t); snprintf(v, (size_t)n, "%s", t[0] ? t : "none"); return; }      /* keys and mouse buttons */
     nnpad_target_text(d->index, target, t, sizeof t);
     int o = 0;                                  /* "south, button7" -> "A, button7" */
     for (char *tok = strtok(t, ","); tok && o < n - 1; tok = strtok(NULL, ",")) {
@@ -1881,7 +1885,7 @@ static void tc_act(int a) {
     case A_OK:
         if (g_tc_sel == TC_RESET) {
             if (d) { nnpad_profile_reset(d->index, 0); nnpad_profile_reset(d->index, 1); }
-            else for (int i = 0; i < 24; i++) nnpad_kb_reset(i);
+            else nnpad_kb_reset_all();
             printf("menu: Controls: %s back to the default\n", d ? d->name : "the keyboard"); fflush(stdout);
         } else if (g_tc_sel >= TC_FIRST) {
             int target = k_tc_target[g_tc_sel - TC_FIRST];
@@ -1973,7 +1977,7 @@ static void draw_tomo(void) {
     const ImVec2 m = io.MousePos;
     const bool moved = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f, click = ImGui::IsMouseClicked(0);
     if (io.MouseWheel != 0.0f) t_act(io.MouseWheel > 0 ? A_UP : A_DOWN);
-    if (ImGui::IsMouseClicked(1)) t_act(A_BACK);
+    if (ImGui::IsMouseClicked(1) && !capturing()) t_act(A_BACK);
 
     dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), t_col(0xFFC100, in));
     t_band(dl, 0, W, by + 870.0f * u, H, 14.0f * u, 640.0f * u, (float)t * 25.0f * u, t_col(0xFFD05A, in));
@@ -1994,7 +1998,11 @@ static void draw_tomo(void) {
             const int chosen = row == g_tc_sel;
             t_card(dl, a, b, u, chosen, in, t);
             const float cy = (a.y + b.y) * 0.5f;
-            t_text(dl, g_ft_row, 36.0f * u, a.x + 44.0f * u, cy, 0.0f, t_col(NAVY, in), row == TC_DEV ? "Controller" : row == TC_RESET ? "Back to the default" : k_tc_label[row - TC_FIRST]);
+            t_text(dl, g_ft_row, 36.0f * u, a.x + 44.0f * u, cy, 0.0f, t_col(NAVY, in), row == TC_DEV ? "Keyboard or controller" : row == TC_RESET ? "Back to the default" : k_tc_label[row - TC_FIRST]);
+            if (row != TC_DEV && row != TC_RESET) {      /* what it does in this game, where that is known */
+                const float lw = g_ft_row->CalcTextSizeA(36.0f * u, FLT_MAX, 0.0f, k_tc_label[row - TC_FIRST]).x;
+                t_text(dl, g_ft_small, 27.0f * u, a.x + 44.0f * u + lw + 26.0f * u, cy + 2.0f * u, 0.0f, t_col(NAVY, 0.75f * in), nnpad_target_hint(k_tc_target[row - TC_FIRST]));
+            }
             char v[96];
             tc_value(row, v, sizeof v);
             const float vx = b.x - 90.0f * u, vw = g_ft_row->CalcTextSizeA(36.0f * u, FLT_MAX, 0.0f, v).x;
@@ -2058,8 +2066,8 @@ static void draw_tomo(void) {
     t_text(dl, g_ft_small, 30.0f * u, bx + 100.0f * u, fy, 0.0f, t_col(NAVY, in), "Back");
     t_glyph(dl, ImVec2(bx + bw - 250.0f * u, fy - 26.0f * u), 52.0f * u, 0, t_col(NAVY, in));
     t_text(dl, g_ft_small, 30.0f * u, bx + bw - 190.0f * u, fy, 0.0f, t_col(NAVY, in), g_t_page == 1 && g_tc_sel >= TC_FIRST && g_tc_sel < TC_RESET ? "Rebind" : "Change");
-    if (g_t_page == 1 && capturing()) t_text(dl, g_ft_small, 28.0f * u, bx + bw * 0.5f, fy, 0.5f, t_col(NAVY, 0.8f * in), "Press the new button, or HOME / Esc to cancel.");
-    else if (g_t_page == 1) t_text(dl, g_ft_small, 28.0f * u, bx + bw * 0.5f, fy, 0.5f, t_col(NAVY, 0.8f * in), "Saved for every controller of this kind.");
+    if (g_t_page == 1 && capturing()) t_text(dl, g_ft_small, 28.0f * u, bx + bw * 0.5f, fy, 0.5f, t_col(NAVY, 0.8f * in), g_capture >= 0 ? "Press the new key or mouse button, or F1 to cancel." : "Press the new button, or HOME / Esc to cancel.");
+    else if (g_t_page == 1) t_text(dl, g_ft_small, 28.0f * u, bx + bw * 0.5f, fy, 0.5f, t_col(NAVY, 0.8f * in), tc_pad() ? "Saved for every controller of this kind." : "Enter changes a key, Delete removes it.");
     if (pending) t_text(dl, g_ft_small, 28.0f * u, bx + bw * 0.5f, fy + 14.0f * u, 0.5f, t_col(NAVY, 0.8f * in), "* Takes effect the next time you start the game.");
 
     if (g_t_dlg) {                             /* the game's dialog: a white box, two choices */
@@ -2253,9 +2261,17 @@ static void tomo_test_tick(void) {
     switch (step) {
     case 0: if (getenv("TOMO_MENU_PAGE") && !strcmp(getenv("TOMO_MENU_PAGE"), "window")) { test_shot("window"); step = -1; break; }      /* =window: the window's picture as it is, nothing opened (stats_overlay = on) */
             if (getenv("TOMO_MENU_PAGE") && !strcmp(getenv("TOMO_MENU_PAGE"), "framegen")) { if (t >= step_at + 600) { t_change(T_FRAMEGEN, 1); step_at = t; } break; }      /* =framegen: on / off every 600 pictures */
-            set_open(1); if (getenv("TOMO_MENU_PAGE") && !strcmp(getenv("TOMO_MENU_PAGE"), "controls")) tc_open(); step = 1; step_at = t; break;      /* TOMO_MENU_PAGE=controls: that page */
+            set_open(1); if (getenv("TOMO_MENU_PAGE") && !strncmp(getenv("TOMO_MENU_PAGE"), "controls", 8)) tc_open(); step = 1; step_at = t; break;      /* TOMO_MENU_PAGE=controls: that page */
     case 1: if (t - step_at >= 20) { test_shot("tomo_page"); step = g_t_page == 1 ? 10 : 2; } break;      /* (the Controls page: its picture only) */
-    case 10: if (!g_shot_req) { set_open(0); step = -1; } break;
+    case 10: if (g_shot_req) break;            /* then: Y waits for a click, gets one (TOMO_MENU_PAGE=controls:bind), and the page with it */
+        if (!strstr(getenv("TOMO_MENU_PAGE"), ":bind")) { set_open(0); step = -1; break; }
+        g_tc_dev = -1; g_tc_sel = TC_FIRST + 3; tc_act(A_OK); step = 11; step_at = t; break;
+    case 11: if (t - step_at >= 10) { test_shot("tomo_wait"); step = 12; } break;
+    case 12: if (!g_shot_req) { q_push(EV_BTN, 1, 1); q_push(EV_BTN, 1, 0); step = 13; step_at = t; } break;
+    case 13: if (t - step_at >= 10) { test_shot("tomo_bound"); step = 14; } break;
+    case 14: if (!g_shot_req) { for (int i = 0; i < 16; i++) t_act(A_DOWN); step = 15; step_at = t; } break;
+    case 15: if (t - step_at >= 10) { test_shot("tomo_rest"); step = 16; } break;
+    case 16: if (!g_shot_req) { set_open(0); step = -1; } break;
     case 3: t_act(A_DOWN); t_act(A_DOWN); t_act(A_RIGHT); step = 4; step_at = t; break;
     case 4: if (t - step_at >= 10) { test_shot("tomo_changed"); step = 5; } break;
     case 6: t_act(A_UP); t_act(A_UP); t_act(A_UP); t_act(A_OK); step = 7; step_at = t; break;      /* Resolution -> up past the top -> Quit */
@@ -2310,7 +2326,7 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
         if (g_open && (down & BIT(B_PLUS))) menu_request_toggle();
     }
     if (g_open) capture_tick(down);
-    for (LONG t = InterlockedExchange(&g_toggle_req, 0); t > 0; t--) set_open(!g_open);
+    for (LONG t = InterlockedExchange(&g_toggle_req, 0); t > 0; t--) { if (g_open && g_capture >= 0) capture_cancel("F1"); else set_open(!g_open); }
     if (!g_open && g_guard && b == 0 && g_frame - g_closed_at >= 6) InterlockedExchange(&g_guard, 0);      /* closed and every pad button released */
     for (LONG t = InterlockedExchange(&g_stats_req, 0); t > 0; t--) apply_stats(!S.stats);
 #ifndef _WIN32
@@ -2329,9 +2345,11 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     int n = q_take(ev, 256);
     for (int i = 0; i < n && g_open; i++) {
         Ev &e = ev[i];
-        if (e.type == EV_KEY && g_capture >= 0 && e.b) {                      /* a new keyboard binding */
-            if (e.a != VK_ESCAPE) { nnpad_kb_bind(g_capture, e.a); char nm[16]; nnpad_vk_name(e.a, nm, sizeof nm); printf("menu: keyboard %s bound to %s\n", nnpad_target_name(g_capture), nm); fflush(stdout); g_capture = -1; }
-            else capture_cancel("Esc");
+        static const int btn_vk[5] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2};
+        if (g_capture >= 0 && e.b && (e.type == EV_KEY || (e.type == EV_BTN && e.a >= 0 && e.a < 5))) {      /* a new keyboard binding: a key or a mouse button */
+            if (e.type == EV_BTN) e.a = btn_vk[e.a];
+            if (e.a == VK_TAB || e.a == VK_F1 + 10 || e.a == VK_F1 + 11) continue;      /* ours: fast-forward, full screen */
+            { nnpad_kb_bind(g_capture, e.a); char nm[16]; nnpad_vk_name(e.a, nm, sizeof nm); printf("menu: keyboard %s bound to %s\n", nnpad_target_name(g_capture), nm); fflush(stdout); g_capture = -1; }
             continue;
         }
         if (e.type == EV_KEY && g_pcap >= 0) { if (e.b && e.a == VK_ESCAPE) capture_cancel("Esc"); continue; }      /* the keyboard does not drive the menu meanwhile */
@@ -2345,6 +2363,11 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
         case EV_CHAR: io.AddInputCharacter((unsigned int)e.a); break;      /* a code point (SDL's text is UTF-8) */
 #endif
         case EV_KEY:
+            if (!classic() && e.b && e.a == VK_DELETE && g_t_page == 1 && !capturing() && g_tc_sel >= TC_FIRST && g_tc_sel < TC_RESET) {      /* this button has no key any more */
+                const int target = k_tc_target[g_tc_sel - TC_FIRST]; const NnPadDev *d = tc_pad();
+                if (d) nnpad_target_set(d->index, 1, target, "none"); else nnpad_kb_bind(target, 0);
+                break;
+            }
             if (!classic()) { if (e.b && t_key_act(e.a) >= 0) t_act(t_key_act(e.a)); break; }      /* the game-styled screen takes the keys itself */
             if (e.a == VK_ESCAPE && e.b && !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen(NULL, ImGuiPopupFlags_AnyPopupId)) { menu_request_toggle(); break; }
             if (e.a == VK_CONTROL) io.AddKeyEvent(ImGuiMod_Ctrl, e.b != 0);
