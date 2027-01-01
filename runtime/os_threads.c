@@ -936,6 +936,11 @@ static void tev_start_periodic(Ctx *c) {              /* (event, TimeSpan first,
     DWORD first = ns_to_ms((int64_t)A1), every = ns_to_ms((int64_t)A2);
     if (CreateTimerQueueTimer(&t, NULL, timer_fire, (void *)(uintptr_t)A0, first, every ? every : 1, WT_EXECUTEDEFAULT)) obj(A0)->user = (uint64_t)(uintptr_t)t;
 }
+static void tev_start_once(Ctx *c) {                  /* (event, TimeSpan first) */
+    HANDLE t;
+    tev_stop(A0);
+    if (CreateTimerQueueTimer(&t, NULL, timer_fire, (void *)(uintptr_t)A0, ns_to_ms((int64_t)A1), 0, WT_EXECUTEDEFAULT)) obj(A0)->user = (uint64_t)(uintptr_t)t;
+}
 static void tev_finalize(Ctx *c) { tev_stop(A0); }
 
 /* ---------------------------------------------------------------- multi-wait (polling implementation) */
@@ -1331,6 +1336,7 @@ static const ImportDef thread_imports[] = {
     {OS("25GetCurrentProcessorNumberEv"), os_GetCurrentCoreNumber}, {OS("20GetCurrentCoreNumberEv"), os_GetCurrentCoreNumber},
     {OS("11StartThreadEPNS0_10ThreadTypeE"), os_StartThread}, {OS("10WaitThreadEPNS0_10ThreadTypeE"), os_WaitThread},
     {OS("13DestroyThreadEPNS0_10ThreadTypeE"), os_DestroyThread}, {OS("13SetThreadNameEPNS0_10ThreadTypeEPKc"), os_SetThreadName},
+    {OS("20SetThreadNamePointerEPNS0_10ThreadTypeEPKc"), os_SetThreadName},
     {OS("17SetThreadCoreMaskEPNS0_10ThreadTypeEim"), os_SetThreadCoreMask}, {OS("17GetThreadCoreMaskEPiPmPKNS0_10ThreadTypeE"), os_GetThreadCoreMask},
     {OS("26GetThreadAvailableCoreMaskEv"), os_AvailableCoreMask},
     {OS("16GetCurrentThreadEv"), os_GetCurrentThread}, {OS("17GetThreadPriorityEPKNS0_10ThreadTypeE"), os_GetThreadPriority},
@@ -1349,7 +1355,7 @@ static const ImportDef thread_imports[] = {
     {"_ZNSt3__115recursive_mutex8try_lockEv", mtx_trylock},
     {OS("15InitializeEventEPNS0_9EventTypeEbNS0_14EventClearModeE"), ev_init}, {OS("13FinalizeEventEPNS0_9EventTypeE"), nothing},
     {OS("11SignalEventEPNS0_9EventTypeE"), ev_signal}, {OS("10ClearEventEPNS0_9EventTypeE"), ev_clear}, {OS("9WaitEventEPNS0_9EventTypeE"), ev_wait},
-    {OS("14TimedWaitEventEPNS0_9EventTypeENS_8TimeSpanE"), ev_timedwait},
+    {OS("14TimedWaitEventEPNS0_9EventTypeENS_8TimeSpanE"), ev_timedwait}, {OS("12TryWaitEventEPNS0_9EventTypeE"), ev_trywait},
     {OS("20InitializeLightEventEPNS0_14LightEventTypeEbNS0_14EventClearModeE"), ev_init}, {OS("18FinalizeLightEventEPNS0_14LightEventTypeE"), nothing},
     {OS("16SignalLightEventEPNS0_14LightEventTypeE"), ev_signal}, {OS("15ClearLightEventEPNS0_14LightEventTypeE"), ev_clear},
     {OS("14WaitLightEventEPNS0_14LightEventTypeE"), ev_wait},
@@ -1365,6 +1371,8 @@ static const ImportDef thread_imports[] = {
     {OS("28IsMutexLockedByCurrentThreadEPKNS0_9MutexTypeE"), mtx_is_mine},
     {OS("20InitializeTimerEventEPNS0_14TimerEventTypeENS0_14EventClearModeE"), tev_init}, {OS("18FinalizeTimerEventEPNS0_14TimerEventTypeE"), tev_finalize},
     {OS("23StartPeriodicTimerEventEPNS0_14TimerEventTypeENS_8TimeSpanES3_"), tev_start_periodic}, {OS("14WaitTimerEventEPNS0_14TimerEventTypeE"), ev_wait},
+    {OS("22StartOneShotTimerEventEPNS0_14TimerEventTypeENS_8TimeSpanE"), tev_start_once}, {OS("15ClearTimerEventEPNS0_14TimerEventTypeE"), ev_clear},
+    {OS("17TryWaitTimerEventEPNS0_14TimerEventTypeE"), ev_trywait},
     {OS("21SetDyingMessageRegionEmm"), nothing},
     {OS("18DestroySystemEventEPNS0_15SystemEventTypeE"), nothing}, {OS("16ClearSystemEventEPNS0_15SystemEventTypeE"), ev_clear},
     {OS("18TryWaitSystemEventEPNS0_15SystemEventTypeE"), ev_trywait}, {OS("15WaitSystemEventEPNS0_15SystemEventTypeE"), ev_wait},

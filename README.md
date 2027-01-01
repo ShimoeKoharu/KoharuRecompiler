@@ -15,6 +15,17 @@ is a normal program, with no emulator underneath. It adds upscaling, frame gener
 
 ![The installer window](docs/images/installer.png)
 
+## Games
+
+| Game | State |
+|---|---|
+| **Tomodachi Life: Living the Dream** | Playable. The rest of this page is about it |
+| **Miitopia** | Can be built. Starts and reaches the choice of your Mii; not playable yet |
+| **Super Mario 3D World + Bowser's Fury** | Can be built. Starts and shows its first menu, then stops; not playable yet |
+| **Super Mario RPG** | Can be built. Stops right after the start |
+
+More can be added: [docs/NEW_GAME.md](docs/NEW_GAME.md).
+
 ## What has been tested
 
 Everything was tried on the same PC: CachyOS (KDE Plasma, Wayland), AMD Ryzen 5 9600X, Radeon RX 9070 XT with Mesa's RADV driver, game version 1.0.4.
@@ -33,7 +44,8 @@ The [original project](#credits-and-licence) was tested by its author and player
 
 ## Features
 
-- **A three-step installer:** choose your files, build, play.
+- **A simple builder:** choose the game, choose your files, build, play.
+- **Updates** from inside the builder; only what changed is built again.
 - **Resolution** from 540p to 4K and above; 1440p by default. Widescreen up to 21:9.
 - **Upscaling:** AMD FSR 1, 2 and 3, and a temporal upscaler of this project's own. AMD FSR 4 and NVIDIA DLSS work with one extra file that you
   add yourself: [docs/UPSCALERS.md](docs/UPSCALERS.md).
@@ -44,7 +56,7 @@ The [original project](#credits-and-licence) was tested by its author and player
 
 ## What you need
 
-- **A 64-bit PC** with about 15 GB free, and 8 GB of RAM or more (16 GB recommended).
+- **A 64-bit PC** with about 15 GB free for each game, and 8 GB of RAM or more (16 GB recommended).
 - **Linux:** a graphics card with a Vulkan 1.3 driver. **Windows:** Windows 10 or 11, and a card with Vulkan 1.3 or OpenGL 4.5.
 - **Your game**, dumped from your own Switch:
   - the base game (`.xci`, `.nsp` or `.nsz`; title ID `010051F0207B2000`);
@@ -61,7 +73,7 @@ cd KoharuRecompiler
 ./KoharuRecompiler.sh
 ```
 
-Choose your files, press **Build the game**, then **Play**. Missing system packages are installed first, and your desktop asks for your password
+Choose a game and your files, press **Build the game**, then **Play**. Missing system packages are installed first, and your desktop asks for your password
 once for that. Compiling the game took about 15 minutes on the PC above; an older one can need an hour or two. You can stop and go on later.
 
 More, with Steam Deck, updates and troubleshooting: [docs/LINUX.md](docs/LINUX.md).
@@ -72,14 +84,14 @@ More, with Steam Deck, updates and troubleshooting: [docs/LINUX.md](docs/LINUX.m
 2. Download **`KoharuRecompiler-Windows-<version>.zip`** from this page's [Releases](https://github.com/ShimoeKoharu/KoharuRecompiler/releases) and
    unpack it into a folder of its own. GitHub's "Source code" files are not enough: the Windows programs are only in that zip.
 3. Open **`KoharuRecompiler.cmd`**. Windows may warn that the program is unknown, because it is not signed.
-4. Choose your files and press **Build the game**. This can take an hour or more.
+4. Choose a game and your files, and press **Build the game**. This can take an hour or more.
 5. Press **Play**, or use the **Tomodachi Life** shortcut.
 
 The installer downloads only the tools it needs, such as the LLVM compiler, libopus and FFmpeg, each checked against a fixed SHA-256. Some of them come
 from the original project's download page.
 
 Leave Windows' page file on (automatic is best): the game reserves about 13 GB, though it uses far less. Without that room it can crash with
-error `0x00000004`. There are no automatic updates on Windows yet; to update, unpack the newer zip into a new folder.
+error `0x00000004`. To update, open **Updates** in the builder.
 
 ## Settings
 

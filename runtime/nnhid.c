@@ -1036,6 +1036,7 @@ uint64_t nnhid_menu_buttons(void) {
 }
 
 static void hid_InitializeNpad(Ctx *c) { (void)c; hid_setup(); }
+static void hid_GetSupportedNpadStyleSet(Ctx *c) { RET(g_supported_styles); }
 static void hid_SetSupportedNpadStyleSet(Ctx *c) { g_supported_styles = (uint32_t)A0; }             /* (NpadStyleSet by value) */
 static void hid_SetSupportedNpadIdType(Ctx *c) {            /* (const NpadIdType *ids, size_t count) */
     int n = A1 > 16 ? 16 : (int)A1;
@@ -1555,7 +1556,7 @@ int nnhid_pad_selftest(void) {
 
 #define H(n) "_ZN2nn3hid" n
 static const ImportDef hid_imports[] = {
-    {H("14InitializeNpadEv"), hid_InitializeNpad}, {H("24SetSupportedNpadStyleSetENS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE"), hid_SetSupportedNpadStyleSet},
+    {H("14InitializeNpadEv"), hid_InitializeNpad}, {H("24GetSupportedNpadStyleSetEv"), hid_GetSupportedNpadStyleSet}, {H("24SetSupportedNpadStyleSetENS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE"), hid_SetSupportedNpadStyleSet},
     {H("22SetSupportedNpadIdTypeEPKjm"), hid_SetSupportedNpadIdType}, {H("18SetNpadJoyHoldTypeENS0_15NpadJoyHoldTypeE"), hid_joycon_only},
     {H("20GetNpadJoyAssignmentERKj"), hid_GetNpadJoyAssignment}, {H("30SetNpadJoyAssignmentModeSingleERKjNS0_17NpadJoyDeviceTypeE"), hid_joycon_only},
     {H("30SetNpadJoyAssignmentModeSingleERKj"), hid_joycon_only}, {H("28SetNpadJoyAssignmentModeDualERKj"), hid_joycon_only},

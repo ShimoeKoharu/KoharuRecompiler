@@ -13,7 +13,7 @@ also written to build\\install_state.json; scripts/setup.py keeps its own build\
  1. update    scripts/update.py brings this folder to the newest version of the repository (--no-self-update skips it). If
               files changed, install.py starts itself again once so the new code runs. setup.py then rebuilds only what
               changed: its `stage` step copies only changed files (copy_if_changed) and the compilers redo only what is older
-              than its sources; update.py names the earliest setup step to repeat and it is passed as `setup.py --from`.
+              than its sources; update.py takes the steps to repeat off the build's list of finished ones.
  2. precheck  scripts/precheck.py: Windows, CPU, RAM, disk, Vulkan, codecs, build tools.
  3. packages  Python packages (requirements.txt) through pip (no --user inside the private deps\\python).
  4. inputs    scripts/find_inputs.py looks for what you did not give: prod.keys (emulator folders), firmware, the base game,
@@ -257,19 +257,17 @@ def step_update(cx):
     if a.no_self_update:
         return 'skip', 'self-update is off (--no-self-update)'
     import update
-    if not update.DEFAULT_REPO:
-        return 'skip', 'this version has no address to update from yet (scripts/update.py)'
     if a.dry_run:
         return 'dry', 'would ask GitHub for a newer version (scripts/update.py) and start again if files changed'
-    lines = []
-    rc, _ = stream([sys.executable, os.path.join(HERE, 'update.py')], on_line=lines.append, prefix='   ')
-    if rc:
-        return 'skip', 'could not update (no internet?); going on with this version'
-    if any(l.startswith('Updated ') for l in lines):
-        m = next((re.search(r'--from (\w+)', l) for l in lines if '--from' in l and 'setup.py' in l), None)
-        cx.restart_from = m.group(1) if m else '-'
-        return 'done', 'updated: starting again with the new files' + (' (rebuild from %s)' % m.group(1) if m else '')
-    return 'done', 'up to date'
+    try:
+        rel = update.look()
+        if not rel:
+            return 'done', 'up to date (%s)' % update.spoken(update.current())
+        update.install(rel, lambda s: say('   ' + s))
+    except update.Problem as e:
+        return 'skip', '%s Going on with this version.' % e
+    cx.restart_from = '-'                        # (what has to be built again is taken off the build's list by update.py)
+    return 'done', 'updated to %s: starting again with the new files' % rel.name
 
 
 # ------------------------------------------------------------------------------------------------------ 2. precheck

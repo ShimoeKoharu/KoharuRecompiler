@@ -18,6 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import games  # noqa: E402
+import update  # noqa: E402
 
 LINUX = sys.platform.startswith('linux')
 GAME_TYPES = ('.xci', '.nsp', '.nsz')
@@ -137,6 +138,51 @@ def command(c, linux=LINUX, cpus=None):
     cmd += [] if c.g.id == games.DEFAULT else ['--game', c.g.id]
     cmd += ['--dump', c.folder] if c.kind == 'folder' else ['--base', c.game] + (['--update', c.update] if c.update else []) + ['--keys', c.keys]
     return cmd + (['--jobs', str(jobs)] if jobs else []) + ([] if c.shortcut else ['--no-shortcuts']), env
+
+
+def finish_choice(g):
+    """What to build again after an update: the game files this game was made from the last time. None: they are gone."""
+    dump = update.dump_of(g)
+    return Choice('folder', folder=dump, shortcut=False, title=g.id) if dump else None
+
+
+def finish_command(g):
+    return command(finish_choice(g))
+
+
+def to_finish():
+    """The games an update left with steps to repeat."""
+    return [g for g in games.GAMES if is_built(g=g) and update.unfinished(g) and update.dump_of(g)]
+
+
+class Update(threading.Thread):
+    """A look for a new version, or (with a release) its installation, beside the window. .done: it has finished, with
+    .release (the newer version or None) or .error; .said: what it is doing."""
+    def __init__(self, release=None):
+        super().__init__(daemon=True)
+        self.release, self.installing, self.said, self.error, self.done = release, release is not None, '', '', False
+        self.start()
+
+    def run(self):
+        try:
+            if self.installing:
+                update.install(self.release, self.say)
+            else:
+                self.release = update.look()
+        except update.Problem as e:
+            self.error = str(e)
+        except Exception as e:                             # noqa: BLE001: the window goes on and shows it
+            self.error = 'Something unexpected went wrong: %s: %s' % (type(e).__name__, e)
+        self.done = True
+
+    def say(self, s):
+        self.said = s
+
+
+def restart(*args):
+    """The window again, with its new files"""
+    subprocess.Popen([sys.executable, os.path.join(HERE, 'installer_gui.py'), *args], cwd=REPO, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **({} if os.name == 'nt' else {'start_new_session': True}))
 
 
 def folder_shortcut():

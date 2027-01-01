@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The installer window: Game > Game files > Build > Play, and Mods and Updates. Started by ./KoharuRecompiler.sh (Linux) or KoharuRecompiler.cmd (Windows).
+"""The installer window: Game > Game files > Build > Play, and the pages Mods and Updates. Started by ./KoharuRecompiler.sh (Linux) or KoharuRecompiler.cmd (Windows).
 What it checks and starts is in installer_core.py; this file is only what you see. Python's standard library alone (tkinter):
 it opens before anything is installed. Everything is drawn on one canvas; rounded shapes are small pictures made here,
 because tkinter has none."""
@@ -17,6 +17,7 @@ from tkinter import filedialog, font as tkfont
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import games  # noqa: E402
 import installer_core as core  # noqa: E402
+import update  # noqa: E402
 
 NAME = 'KoharuRecompiler'
 ICON_SIZES = (24, 30, 38, 45, 60, 75, 90, 128, 256)          # assets/builder
@@ -137,12 +138,16 @@ class App:
             v.trace_add('write', lambda *_: self.typed())
         self.log = tk.Text(self.cv, bg=CARD, fg=GREY, relief='flat', bd=0, highlightthickness=0, font=(self.mono, -self.px(11)), wrap='none',
                            state='disabled', selectbackground=PINK, selectforeground=ON_PINK, cursor='arrow')
+        self.news = tk.Text(self.cv, bg=CARD, fg=TEXT, relief='flat', bd=0, highlightthickness=0, font=self.font(10), wrap='word', spacing1=self.px(3),
+                            state='disabled', selectbackground=PINK, selectforeground=ON_PINK, cursor='arrow')
         self.kind, self.light, self.shortcut = 'file', False, True
         self.g, self.page = games.get(), 'game'
         self.error = None                      # (field, text)
         self.run, self.prog, self.failed, self.details, self.asking = None, None, '', False, None
         self.count = (0, 0)
         self.mods, self.residents, self.mod_call, self.mod_said, self.open_mod, self.scroll = None, [], None, ('', GREY), None, 0
+        self.up = None if os.environ.get('KOHARU_NO_UPDATE_CHECK') == '1' else core.Update()      # the look for a new version
+        self.new, self.up_said, self.looked = None, ('', GREY), False            # the newer release, if there is one
         self.hover = self.focus = None
         self.hits, self.order, self.size, self.pending = {}, [], None, False
         self.cv.bind('<Configure>', self.resized)
@@ -375,6 +380,43 @@ class App:
         if page == 'mods':
             self.mod_do('refresh' if self.mods is None else 'list')
 
+    # a new version: looked for when the window opens, installed from the Updates page
+    def look(self):
+        if not self.up:
+            self.up, self.up_said = core.Update(), ('', GREY)
+            self.draw()
+
+    def update(self):
+        if not self.up and self.new and not self.run:
+            self.up, self.up_said = core.Update(self.new), ('', GREY)
+            self.draw()
+
+    def updated(self):
+        """The look or the installation has ended."""
+        up, self.up = self.up, None
+        if up.installing and not up.error:
+            core.restart('--updated')          # (the window runs the old files until it is opened again)
+            return self.root.destroy()
+        if up.error:
+            self.up_said = (up.error, RED)
+        else:
+            self.new, self.up_said, self.looked = up.release, ('', GREY), True
+            self.news.configure(state='normal')
+            self.news.delete('1.0', 'end')
+            self.news.insert('end', up.release.what_changed() if up.release else '', 'item')
+            self.news.tag_configure('item', lmargin2=self.font(10).measure('•  '))
+            self.news.configure(state='disabled')
+        self.draw()
+
+    def finish(self, g):
+        """Builds what an update changed, from the game files of the last build"""
+        c = core.finish_choice(g)
+        if c and not self.run:
+            self.g, self.kind, self.shortcut, self.failed = g, 'folder', False, ''
+            self.var['folder'].set(c.folder)
+            self.page = 'files'
+            self.build()
+
     def choose_game(self, g):
         if g is not self.g:                    # the files chosen for another game are not this one's (the keys are)
             self.g, self.kind, self.failed = g, 'file', ''
@@ -424,6 +466,14 @@ class App:
                     dirty = True
             if dirty:
                 self.draw()
+        if self.up:
+            if self.up.done:
+                self.updated()
+                if not self.root.children:     # the window was closed for the new one
+                    return
+            elif self.up.said != self.up_said[0] and self.page == 'updates':
+                self.up_said = (self.up.said, GREY)
+                self.draw()
         self.root.after(100, self.tick)
 
     # -------------------------------------------------------------------------------- pages
@@ -442,21 +492,22 @@ class App:
         self.w = min(self.W - 88, 900)
         self.x = (self.W - self.w) / 2
         self.header()
-        {'game': self.page_game, 'files': self.page_files, 'build': self.page_build, 'play': self.page_play, 'mods': self.page_mods}[self.page]()
+        {'game': self.page_game, 'files': self.page_files, 'build': self.page_build, 'play': self.page_play, 'mods': self.page_mods,
+         'updates': self.page_updates}[self.page]()
 
     def header(self):
         s = 30
         self.cv.create_image(self.px(self.x), self.px(20), anchor='nw', image=self.pic('icon', self.px(s), self.app_icon))
         self.text(self.x + s + 11, 20 + s / 2, NAME, 11, WHITE, True, 'w')
-        names = [('game', 'Game'), ('files', 'Game files'), ('build', 'Build'), ('play', 'Play'), ('mods', 'Mods')]
+        names = [('game', 'Game'), ('files', 'Game files'), ('build', 'Build'), ('play', 'Play'), ('mods', 'Mods'), ('updates', 'Updates')]
         widths = [self.wide(l, 10, True) + 32 for _, l in names]
         total = sum(widths) + (len(names) - 1) * 22 + 10
-        x = max((self.W - total) / 2, self.x + 200)
+        x = min(max((self.W - total) / 2, self.x + 190), self.W - total - 12)
         self.box(x, 15, total, 40, CARD, LINE, 20)
         x += 5
         for i, ((page, label), w) in enumerate(zip(names, widths)):
             here = page == self.page
-            can = not here and not self.run and (page in ('game', 'files') or (page == 'play' and core.is_built(g=self.g)) or
+            can = not here and not self.run and not (self.up and self.up.installing) and (page in ('game', 'files', 'updates') or (page == 'play' and core.is_built(g=self.g)) or
                                                      (page == 'mods' and core.is_built()))
             over = focus = False
             if can:
@@ -464,6 +515,8 @@ class App:
             if here or over or focus:
                 self.box(x, 20, w, 30, PINK if here else HOVER, None, 15, CARD)
             self.text(x + w / 2, 35, label, 10, ON_PINK if here else TEXT if can else DIM, here, 'center')
+            if page == 'updates' and self.new and not here:
+                self.box(x + w - 13, 24, 7, 7, PINK, None, 3.5, HOVER if over or focus else CARD)
             x += w
             if i < 3:
                 self.mark(x + 2, 26, 18, CHEVRON, DIM, CARD, 0.09)
@@ -633,11 +686,14 @@ class App:
         y = max(130, self.H / 2 - 210)
         self.box(cx - 36, y, 72, 72, PINK, None, 36)
         self.mark(cx - 25, y + 11, 50, CHECK, ON_PINK, PINK, 0.1)
-        self.text(cx, y + 108, 'Ready to play', 21, WHITE, True, 'center')
-        self.text(cx, y + 140, 'Your game is built. Press Play to start it.', 10.5, GREY, anchor='center')
-        self.button('play', cx - 100, y + 172, 200, 46, 'Play', self.play, True, 12)
+        self.text(cx, y + 108, 'Ready to play' if self.g.playable else 'It is built', 21, WHITE, True, 'center')
+        self.text(cx, y + 140, 'Press Play to start %s.' % self.g.short if self.g.playable else '%s: %s' % (self.g.short, self.g.note), 10.5, GREY, anchor='center')
+        self.button('play', cx - 100, y + 172, 200, 46, 'Play' if self.g.playable else 'Try it', self.play, True, 12)
         if self.error and self.error[0] == 'play':
             self.text(cx, y + 236, self.error[1], 10, GREY, anchor='center')
+        elif self.g in core.to_finish():
+            label = 'The update changed this game\'s build. Finish building'
+            self.link('finish', cx - self.wide(label, 10) / 2, y + 228, label, lambda: self.finish(self.g))
         tips = (('F1', 'Settings: resolution, upscaling and mouse controls'), ('Tab', 'Hold to fast-forward'))
         w = 470
         y += 262
@@ -648,6 +704,36 @@ class App:
             self.text(cx - w / 2 + 42, ry + 18, key, 9.5, WHITE, True, 'center')
             self.text(cx - w / 2 + 80, ry + 18, what, 10, GREY, anchor='w')
 
+    def page_updates(self):
+        mine, up, new, right, b = update.current(), self.up, self.new, self.x + self.w, self.H - 64
+        y = self.title('Updates', 'New versions come from this project\'s page on GitHub. Your games, saves, mods and settings stay as they are.')
+        self.box(self.x, y, self.w, 64, CARD, LINE, 10)
+        self.text(self.x + 24, y + 32, 'You have version %s' % update.spoken(mine), 11, WHITE, True, 'w')
+        busy = up is not None
+        said = ('Installing …' if up.installing else 'Looking for a new version …') if busy else 'Version %s is out' % new.name if new else 'This is the newest version' if self.looked and self.up_said[1] != RED else ''
+        self.text(right - 24, y + 32, said, 10.5, PINK if new and not busy else GREY, anchor='e')
+        y += 84
+        todo = [] if busy else core.to_finish()
+        for g in todo:
+            self.box(self.x, y, self.w, 56, CARD, LINE, 10)
+            self.text(self.x + 24, y + 28, self.cut('%s: the update changed how it is built.' % g.short, 10.5, self.w - 210), 10.5, TEXT, anchor='w')
+            self.button('finish:' + g.id, right - 160, y + 12, 140, 32, 'Finish building', lambda g=g: self.finish(g), not new, 9.5, CARD)
+            y += 66
+        if new:
+            self.label(self.x, y, 'WHAT CHANGED')
+            y += 22
+            h = b - 52 - y
+            if h > 40:
+                self.box(self.x, y, self.w, h, CARD, LINE, 10)
+                self.cv.create_window(self.px(self.x + 20), self.px(y + 14), anchor='nw', window=self.news, width=self.px(self.w - 40), height=self.px(h - 28))
+        text, color = self.up_said
+        if text:
+            self.text(self.x, b - 38, text, 10, color, width=self.w)
+        if busy:
+            return
+        if new:
+            self.button('update', right - 170, b, 170, 38, 'Update', self.update, True)
+        self.button('look', right - 150 - (182 if new else 0), b, 150, 38, 'Look again', self.look)
 
     def small(self, name, x, y, lines, do, color=GREY, on=True):
         """A square button with a drawn sign"""
@@ -766,7 +852,9 @@ def main():
         pass
     core.folder_shortcut()
     root = tk.Tk(className=NAME)
-    App(root)
+    app = App(root)
+    if '--updated' in sys.argv:
+        app.page = 'updates'
     root.mainloop()
 
 

@@ -445,9 +445,9 @@ static void op_tex(Mx *e, uint64_t i, int bindless) {
         return;
     }
     const char *lodv = blod == 1 || !lod ? "0.0" : lod, *smp = bindless ? SMPB(e, hreg, k_tex_base[t], dc) : SMP(e, unit, k_tex_base[t], dc), *call;
-    if (off && e->in->target == 1 && !dc && (t == 2 || t == 3)) {      /* Vulkan: an offset from a register cannot be an argument (glslang: "must be compile-time constant"): it moves the coordinates, in texels of the level sampled (0 unless explicit) */
-        const char *sz = S(e, "vec2(textureSize(%s, %s).xy)", smp, explicit_lod && blod != 1 && lod ? S(e, "int(%s)", lod) : "0");
-        coords = t == 2 ? S(e, "(%s + vec2(%s) / %s)", coords, off, sz) : S(e, "(%s + vec3(vec2(%s) / %s, 0.0))", coords, off, sz);
+    if (off && e->in->target == 1 && t >= 2 && t <= 4) {      /* Vulkan: an offset from a register cannot be an argument (glslang: "must be compile-time constant"): it moves the coordinates, in texels of the level sampled (0 unless explicit) */
+        const char *at = explicit_lod && blod != 1 && lod ? S(e, "int(%s)", lod) : "0", *sz = S(e, "vec2(textureSize(%s, %s).xy)", smp, at);
+        coords = t == 4 ? S(e, "(%s + vec3(%s) / vec3(textureSize(%s, %s)))", coords, off, smp, at) : t == 2 ? S(e, "(%s + vec2(%s) / %s)", coords, off, sz) : S(e, "(%s + vec3(vec2(%s) / %s, 0.0))", coords, off, sz);
         off = NULL;
     }
     if (dc) {
@@ -539,6 +539,10 @@ static void op_tld(Mx *e, uint64_t i) {
     int is_int = tex_is_int(e, unit, 0);
     const char *smp = SMP(e, unit, base, 0), *call;
     if (t == 2 && !ms) coords = tf_scaled(e, unit, smp, coords, &off);
+    if (off && !ms && e->in->target == 1) {    /* Vulkan: as in op_tex, an offset from a register moves the coordinates */
+        coords = t == 1 ? S(e, "(%s + ivec2(%s, 0))", coords, off) : t == 3 ? S(e, "(%s + ivec3(%s, 0))", coords, off) : S(e, "(%s + %s)", coords, off);
+        off = NULL;
+    }
     if (ms) call = S(e, "texelFetch(%s, %s, %s)", smp, coords, smpl);
     else call = off ? S(e, "texelFetchOffset(%s, %s, %s, %s)", smp, coords, lod, off) : S(e, "texelFetch(%s, %s, %s)", smp, coords, lod);
     emit(e, "%s%s;", tv_decl(is_int, e->in->sint_tex >> unit & 1), call);

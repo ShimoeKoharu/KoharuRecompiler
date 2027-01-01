@@ -137,6 +137,21 @@ static void mii_Database_Get(Ctx *c) {
     if (out_count) wr32(out_count, (uint32_t)count);
     RET(result);
 }
+/* the same with CharInfoElement { CharInfo info; int source (1 = default); } */
+static void mii_Database_GetElements(Ctx *c) {
+    uint64_t out_count = A1, out = A2;
+    int max = (int)A3, flag = (int)A4, count = 0;
+    uint32_t result = 0;
+    if (flag & SOURCE_DEFAULT)
+        for (int i = 0; i < MII_DEFAULT_COUNT_; i++) {
+            if (count >= max) { result = MII_RESULT(2); break; }
+            uint64_t e = out + (uint64_t)count * (MII_CHARINFO_SIZE + 4);
+            build_default(c, e, i); wr32(e + MII_CHARINFO_SIZE, 1);
+            count++;
+        }
+    if (out_count) wr32(out_count, (uint32_t)count);
+    RET(result);
+}
 static void mii_Database_GetCount(Ctx *c) { RET(((int)A1 & SOURCE_DEFAULT) ? MII_DEFAULT_COUNT_ : 0); }
 static void mii_Database_IsUpdated(Ctx *c) { RET(0); }    /* the database never changes */
 
@@ -198,6 +213,7 @@ static const ImportDef mii_imports[] = {
     {DB("9IsUpdatedEi"), mii_Database_IsUpdated}, {"_ZNK2nn3mii8Database12BuildDefaultEPNS0_8CharInfoEi", mii_Database_BuildDefault},
     {DB("11BuildRandomEPNS0_8CharInfoERKNS0_10RandomDescE"), mii_Database_BuildRandom},
     {DB("7ConvertEPNS0_8CharInfoERKNS0_13Ver3StoreDataE"), mii_Database_Convert},
+    {DB("3GetEPiPNS0_15CharInfoElementEii"), mii_Database_GetElements},
     {"_ZN2nn3mii9AppendMiiEPi", mii_AppendMii},
 };
 

@@ -32,7 +32,7 @@
 
 #ifndef SDK_BASE
 #define SDK_BASE 0x7500000000ULL                  /* sdklift.h */
-#define SDK_IMAGE_SIZE 0xcfb000ULL
+#define SDK_IMAGE_SIZE 0xe00000ULL
 #endif
 #define IMAGE_SIZE 0x7500000ULL                   /* main's mapping (hostrt.c) */
 uint64_t sdk_symbol(const char *name);          /* sdklift_rt.c */

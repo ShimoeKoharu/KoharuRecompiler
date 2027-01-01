@@ -54,10 +54,13 @@ static const int g_devinfo[0x62] = {
     4096, 65536, 65536, 256, 16384, 262144, 4096, 1, 4, 2, 1, 4096, 16384, 4096, 128, 32, /* 0x50..0x5f */
     65535, 1,                                                                    /* 0x60..0x61 */
 };
+extern int g_sdk_version;                                 /* sdklift_rt.c */
 static volatile LONG g_devinfo_queries[256];
 static void nvn_get_integer(Ctx *c) {
     uint32_t pname = (uint32_t)A1;
     int value = pname < 0x62 ? g_devinfo[pname] : 0;
+    /* a game stops when the major version is not its own or the minor one is lower: SDK 10 games want 53.313 and up */
+    if (g_sdk_version && g_sdk_version < 150000 && pname < 2) value = pname ? 999 : 53;
     if (pname < 256 && InterlockedIncrement(&g_devinfo_queries[pname]) == 1)
         trace_printf("     nvnDeviceGetInteger pname=0x%x -> %d  from=%llx\n", pname, value, (unsigned long long)c->x[30] - 4);
     if (A2) wr32(A2, (uint32_t)value);

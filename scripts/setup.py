@@ -701,8 +701,11 @@ def copy_if_changed(src, dst):
         with open(src, 'rb') as a, open(dst, 'rb') as b:
             if a.read() == b.read():
                 return False
+    replaces = os.path.exists(dst)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.copy2(src, dst)
+    if replaces:
+        os.utime(dst)        # changed NOW, whatever its own date: a file from an update is often older than the objects made before it
     return True
 
 
@@ -1001,6 +1004,9 @@ def step_prepare(cx):
     say('  shader store: %s' % os.path.join(cx.build, 'cache', 'shader_store'))
     if cx.linux:                              # Vulkan: every stage of the store translated to SPIR-V now (no window, no GPU needed)
         cx.run('prepare', [sys.executable, os.path.join(REPO, 'scripts', 'launcher_art.py'), game, cx.build, '--fonts'], cwd=REPO)
+        if not any(f.endswith('.bnsh') for f in os.listdir(os.path.join(cx.build, 'cache', 'shader_store'))):
+            say('  shaders: none to prepare (this game keeps them in files of its own engine): made while you play')
+            return
         t0 = time.time()
         out = cx.run('prepare', ['./' + LINUX_EXE, '--prepare-shaders', '../cache/shader_store'], log='prepare_shaders')
         say('  shaders: %s (%s)' % (next((l.strip() for l in reversed(out.splitlines()) if l.strip()), 'prepared'), fmt(time.time() - t0)))

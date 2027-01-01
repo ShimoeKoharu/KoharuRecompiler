@@ -752,12 +752,13 @@ static void garbage_collect(void) {
 }
 static void alias_handoff_vk(Tex *t);
 static void rt_note_cpu_read_vk(Tex *t, int level);
+#define UIL_NOW(u) (g_battle_frames ? g_battle_frames == (u) : nvn_front_frame_next() == (u))      /* the frame SSBU_VK_UILOG names: of a fight, else of the run */
 Tex *g_probe_tex[64]; int g_probe_n;                 /* TEST (SSBU_VK_UILOG): colour targets of the logged frame, read back at its present */
 static size_t read_region(Tex *t, const View *vp, const int *r, void *out, int64_t row_stride, int64_t image_stride);
 static void probe_pass(void) {                       /* TEST (SSBU_VK_UILOG): after each pass of the logged frame, the centre texels of its colour target 0 */
     static int uil = -2, busy, np;
     if (uil == -2) uil = getenv("SSBU_VK_UILOG") ? atoi(getenv("SSBU_VK_UILOG")) : -1;
-    if (uil <= 0 || g_battle_frames != uil || busy) return;
+    if (uil <= 0 || !UIL_NOW(uil) || busy) return;
     Tex *pt = R.ncol ? R.col[0].tex : NULL;
     VTex *pv = pt && !pt->dead ? pt->vk : NULL;
     if (!pv || pv->decode || pv->expand || pv->samples > 1 || pv->bpb > 8 || pt->b.width < 3 || pt->b.height < 3) { printf("nvn_vk_pp: pass %d: (not read)\n", np++); return; }
@@ -2048,7 +2049,7 @@ static int pass_begin(void) {
          * colour target is a texture of the window, and the draws of the frame so far (the next line's number minus this one = its draws) */
         static int uil = -2, np;
         if (uil == -2) uil = getenv("SSBU_VK_UILOG") ? atoi(getenv("SSBU_VK_UILOG")) : -1;
-        if (uil > 0 && g_battle_frames == uil) {
+        if (uil > 0 && UIL_NOW(uil)) {
             Tex *c0 = R.ncol ? R.col[0].tex : NULL, *dt = R.depth.tex && !R.depth.tex->dead ? R.depth.tex : NULL;
             { extern Tex *g_probe_tex[64]; extern int g_probe_n; int k = 0; while (k < g_probe_n && g_probe_tex[k] != c0) k++; if (c0 && k == g_probe_n && g_probe_n < 64) g_probe_tex[g_probe_n++] = c0; }      /* TEST: read back at the present */
             printf("nvn_vk_ui: pass %d: %d colour, first %dx%d format 0x%x level %d%s%s | depth %dx%d format 0x%x%s | image size of the pass %dx%d | %lld draws so far, %lld dispatches so far\n", np++, R.ncol,
@@ -2392,7 +2393,7 @@ static void resolve_sampler(int s, VStage *v, int i) {
     g_dtex[g_ndtex].view = g_dummy.v[v->smp[i].dim]; g_dtex[g_ndtex].smp = g_smp_default; g_dtex[g_ndtex].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     {   static int uil = -2; if (uil == -2) uil = getenv("SSBU_VK_UILOG") ? atoi(getenv("SSBU_VK_UILOG")) : -1;      /* TEST: what the window texture's draws sample */
         Tex *c0 = R.ncol ? R.col[0].tex : NULL;
-        if (uil > 0 && g_battle_frames == uil && c0 && wintex_is(c0))
+        if (uil > 0 && UIL_NOW(uil) && (c0 || R.depth.tex))
             printf("nvn_vk_windraw: stage %d sampler %d unit %u: handle %llx -> %d: %s %dx%d format 0x%x target %d%s rt_tick %lld alias_from %p\n", s, i, u, (unsigned long long)(u < 32 ? R.nvn_tex[s][u] : 0), r,
                    t ? "texture" : "none", t ? t->b.width : 0, t ? t->b.height : 0, t ? t->b.format : 0, t ? t->b.target : 0, t && t->dead ? " DEAD" : "", t ? t->rt_tick : 0, t ? (void *)t->alias_from : NULL);
     }
@@ -3440,7 +3441,7 @@ static int draw_prepare(unsigned prim) {
     {   /* TEST (SSBU_VK_UILOG): the state of the draws into the window texture in the logged frame */
         static int uil = -2; if (uil == -2) uil = getenv("SSBU_VK_UILOG") ? atoi(getenv("SSBU_VK_UILOG")) : -1;
         Tex *c0 = R.ncol ? R.col[0].tex : NULL;
-        if (uil > 0 && g_battle_frames == uil && c0 && wintex_is(c0))
+        if (uil > 0 && UIL_NOW(uil) && (c0 || R.depth.tex))
             printf("nvn_vk_windraw: off %d targets %d vp %.0f %.0f %.0f %.0f (%d) sc %d %d %d %d (%d) mask %x blend %x pass %dx%d prim %u\n", R.render_off, R.have_targets, R.viewport[0], R.viewport[1], R.viewport[2], R.viewport[3],
                    R.have_viewport, R.scissor[0], R.scissor[1], R.scissor[2], R.scissor[3], R.have_scissor, (unsigned)R.chanmask, (unsigned)R.blend_on, R.pass_w, R.pass_h, prim);
     }
@@ -3471,7 +3472,7 @@ static int draw_prepare(unsigned prim) {
     DPROF(0);
     {   static int uil = -2; if (uil == -2) uil = getenv("SSBU_VK_UILOG") ? atoi(getenv("SSBU_VK_UILOG")) : -1;      /* TEST: the window texture's draws: their stages */
         Tex *c0 = R.ncol ? R.col[0].tex : NULL;
-        if (uil > 0 && g_battle_frames == uil && c0 && wintex_is(c0)) {
+        if (uil > 0 && UIL_NOW(uil) && (c0 || R.depth.tex)) {
             printf("nvn_vk_windraw: stages 0_id%d 1_id%d (programs #%d #%d)\n", vs->id, fs ? fs->id : 0, R.prog[0]->serial, R.prog[1] ? R.prog[1]->serial : 0);
             const Range *u = &R.ubo[0][0], *vb = &R.vbuf[0];
             printf("nvn_vk_windraw: c3 at %llx (%llu bytes):", (unsigned long long)u->addr, (unsigned long long)u->size);
@@ -4374,6 +4375,10 @@ static void exec(const Cmd *m, int depth) {
         int sr[6], dr[6];
         if (!s || !d || s->dead || d->dead) break;
         memcpy(&sv, blob, sizeof sv); memcpy(sr, blob + 24, 24); memcpy(&dv, blob + 48, sizeof dv); memcpy(dr, blob + 72, 24);
+        {   static int uil = -2; if (uil == -2) uil = getenv("SSBU_VK_UILOG") ? atoi(getenv("SSBU_VK_UILOG")) : -1;      /* TEST: the copies of the logged frame */
+            if (uil > 0 && UIL_NOW(uil)) printf("nvn_vk_ui: copy %dx%d format 0x%x [%d %d %d %d] -> %dx%d format 0x%x%s [%d %d %d %d] flags %x\n", s->b.width, s->b.height, s->b.format, sr[0], sr[1], sr[3], sr[4],
+                                                 d->b.width, d->b.height, d->b.format, wintex_is(d) ? " WINDOW" : "", dr[0], dr[1], dr[3], dr[4], (unsigned)a[6]);
+        }
         if (a[6] & 4) { dr[0] += dr[3]; dr[3] = -dr[3]; }
         if (a[6] & 8) { dr[1] += dr[4]; dr[4] = -dr[4]; }
         blit_tex(s, &sv, sr, d, &dv, dr, (int)(a[6] & 1));
@@ -4468,7 +4473,8 @@ static void vk_fence(void *arg) { SyncJob *j = arg; if (j->o->dead || !V.alive) 
 static void vk_sync_wait(void *arg) {
     SyncJob *j = arg;
     uint64_t want = (uint64_t)(uintptr_t)j->o->s;
-    if (!want || !V.alive) { j->result = 3; return; }       /* never fenced */
+    if (!V.alive) { j->result = 0; return; }                /* the window is closing: nothing is left to wait for */
+    if (!want) { j->result = 3; return; }                   /* never fenced */
     want--;
     if (want <= R.done) { j->result = 0; return; }
     for (int i = 0; i < NSLOT; i++) {

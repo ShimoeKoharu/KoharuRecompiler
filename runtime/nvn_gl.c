@@ -620,7 +620,8 @@ static void tex_range_remove(Tex *t) {
 void nvn_label_set(uint64_t obj, const char *text);
 const char *nvn_label_get(uint64_t obj);
 void nvn_label_drop(uint64_t obj);
-static int g_origin_mode = 1, g_depth_mode = 1;        /* what the game asks for; applied by the render thread */
+static int g_origin_mode = 1, g_depth_mode = 0;        /* what the game asks for; applied by the render thread. Depth starts at -1..1, the console's own default:
+                                                      * Miitopia and 3D World never call nvnDeviceSetDepthMode, and with 0..1 everything they draw was clipped away */
 static volatile LONG g_clip_dirty;                   /* a mode changed after the GL start-up: job_submit applies it */
 
 /* ---------------------------------------------------------------- Tegra block-linear layout
@@ -9705,9 +9706,11 @@ static void sync_wait(Ctx *c) {                         /* (sync, timeoutNs) -> 
     if (o && o == g_window_sync && A1 && j.result == 3) {      /* P3 round 3: the window texture's sync (never fenced by us): it is free at the refresh that shows the queued frame (display.c) */
         if (l1_pipe_wait()) j.result = 1; else {      /* L1 round 2: pipe mode does not hold here */
         l1_early_present();                                    /* L1 (latency = early / SSBU_L1_EARLY=1): the picture the game finished before this wait goes to the window now (at its tick) */
-        if (display_wait_refresh()) j.result = 1;             /* NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED; otherwise as before */
+        j.result = display_wait_refresh() ? 1 : 0;            /* NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED; its refresh had already come: ALREADY_SIGNALED (it was 3, FAILED, at which Miitopia stops) */
         }
     }
+    if (j.result == 3) { static int n; if (n++ < 8) printf("nvn: a sync wait fails: sync %llx (%s), timeout %lld, fenced in frame %lld, now frame %lld\n", (unsigned long long)A0,
+                                                             !o ? "no such object" : o == g_window_sync ? "the window texture's" : o->s ? "fenced" : "never fenced", (long long)A1, o ? (long long)o->fence_frame : -1ll, (long long)g_st.frames + 1); }
     RET(j.result);
 }
 static void job_server_wait(void *arg) { SyncJob *j = arg; if (j->o->s) glWaitSync(j->o->s, 0, 0xFFFFFFFFFFFFFFFFull); j->result = j->o->s != NULL; }
@@ -10425,6 +10428,8 @@ long long nvn_front_frame_end(long long draws, long long skipped, long long clea
     g_joblog_cur = frame;
     g_st.frames = frame;
     g_gpu_ts_base = now_ns(); g_gpu_ts_k = 0;      /* (gpu_ts: a slow replay is not a slow GPU, or the game lowers its render size) */
+    {   static long long from = -1; if (from < 0) from = getenv("SSBU_FRAMEDRAWS") ? atoll(getenv("SSBU_FRAMEDRAWS")) : 0;      /* TEST: the draws of 60 frames from this one on */
+        if (from && frame >= from && frame < from + 60) printf("framedraws: %lld: %lld\n", (long long)frame, draws); }
     if (frame <= 3 || frame % 600 == 0 || draws != 0 && g_logn < 40 && (g_logn++, 1))
         printf("nvn_vk: frame %lld: %lld draws (%lld skipped), %lld clears | totals: %lld lists, %lld textures, %lld uploads (%lld MB)\n", (long long)frame, draws, skipped, clears,
                (long long)g_st.lists, (long long)g_st.tex_created, (long long)g_st.tex_uploads, (long long)(g_st.tex_bytes >> 20));

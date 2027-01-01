@@ -1277,7 +1277,7 @@ static uint32_t audren_core(uint64_t in, uint64_t out, uint64_t cap, uint64_t fr
         }
     }
     wr32(out + 0xc, nvoice * 0x10);
-    for (uint32_t i = 0; i < neffect; i++, op += esz_out) wr8(op, rd8(ie + i * 0xc0 + 2) ? 3 : 2);   /* enabled: Used, else Initialized */
+    for (uint32_t i = 0; i < neffect; i++, op += esz_out) wr8(op, rd8(ie + i * 0xc0 + 2) ? 3 : rd8(ie + i * 0xc0) ? 4 : 2);   /* enabled: Used; switched off: Removed (the SDK's IsReverbRemovable and its like wait for it); no effect: Initialized */
     wr32(out + 0x14, neffect * esz_out);
     op += nsink * 0x20; wr32(out + 0x1c, nsink * 0x20);
     op += 0x10; wr32(out + 0x20, 0x10);                  /* performance: no history */

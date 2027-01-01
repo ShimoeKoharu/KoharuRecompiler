@@ -10,7 +10,7 @@
 #endif
 
 #define SDK_BASE 0x7500000000ULL          /* where the SDK image is mapped (text, rodata, data, bss) */
-#define SDK_IMAGE_SIZE 0xcfb000ULL
+#define SDK_IMAGE_SIZE 0xe00000ULL       /* the largest of the games (Super Mario RPG: 0xdbd000) */
 
 typedef struct { uint64_t addr; void (*fn)(Ctx *); const char *name; } SdkFn;
 #ifdef SDKLIFT_GEN

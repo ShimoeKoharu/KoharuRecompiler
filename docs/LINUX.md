@@ -50,9 +50,10 @@ mouse; PC Settings in the game's own menu.
 
 ## Updates
 
-`play.sh` looks for a new release at most once a day and shows a notice when there is one. To install it, choose "Update to
-the newest release" on the game's application menu entry (right click), or run `scripts/linux/update.sh`: it moves this
-folder to the new release and builds what changed. Your dump, saves and settings stay.
+The builder looks for a new version when it opens: **Updates** gets a pink dot, and its page installs the version and then
+offers to build again what changed. `play.sh` also looks, at most once a day, and shows a notice. Without the window:
+"Update to the newest release" on the game's application menu entry (right click), or `scripts/linux/update.sh`. Your game
+files, saves, mods and settings stay. `KOHARU_NO_UPDATE_CHECK=1` turns the builder's look off.
 
 ## Steam Deck
 

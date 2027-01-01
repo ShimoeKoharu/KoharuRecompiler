@@ -25,6 +25,19 @@ static ImportFn *g_host_fn;               /* per sdk_host_names entry */
 
 int sdk_image_ready(void) { return g_ready; }
 
+/* The game's SDK version as x * 10000 + y * 100 + z (20.5.3 = 200503), read from the name the SDK module carries
+ * ("SDK MW+Nintendo+NintendoSdk_nnSdk-20_5_3-Release"); 0 without one. What the system answers depends on it (nvn_stub.c). */
+int g_sdk_version;
+static void read_version(void) {
+    static const char tag[] = "NintendoSdk_nnSdk-";
+    for (size_t i = 0; i + sizeof tag + 12 < g_file_size; i++) {
+        int x = 0, y = 0, z = 0;
+        if (g_file[i] != 'N' || memcmp(g_file + i, tag, sizeof tag - 1)) continue;
+        char v[13]; memcpy(v, g_file + i + sizeof tag - 1, 12); v[12] = 0;
+        if (sscanf(v, "%d_%d_%d", &x, &y, &z) == 3) { g_sdk_version = x * 10000 + y * 100 + z; printf("system library: NintendoSDK %d.%d.%d\n", x, y, z); return; }
+    }
+}
+
 static void die(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -54,6 +67,7 @@ static int load_image(void) {
     g_file = malloc(g_file_size);
     if (fread(g_file, 1, g_file_size, f) != g_file_size || memcmp(g_file, "\x7f" "ELF", 4)) { fclose(f); printf("sdklift: %s is not readable as an ELF\n", path); return 0; }
     fclose(f);
+    read_version();
     uint8_t *img = VirtualAlloc((void *)(uintptr_t)SDK_BASE, SDK_IMAGE_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (img != (uint8_t *)(uintptr_t)SDK_BASE) { printf("sdklift: cannot map the SDK image at %llx\n", (unsigned long long)SDK_BASE); return 0; }
     uint64_t phoff = *(uint64_t *)(g_file + 0x20);

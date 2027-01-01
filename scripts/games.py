@@ -57,16 +57,16 @@ class Game:
 GAMES = [
     Game('tomodachi', 'Tomodachi Life: Living the Dream', 'Tomodachi Life', 0x010051F0207B2000,
          {0x25ce6a0: '1.0.0', 0x256d250: '1.0.4'}, {0x661ff0}, ('Layout', 'Mii', 'Pack'),
-         PLAYABLE, 'Playable from start to end.', '1.0.4', 262144),
+         PLAYABLE, 'Playable.', '1.0.4', 262144),
     Game('miitopia', 'Miitopia', 'Miitopia', 0x01003DA010E8A000,
          {0xcaf9e0: '1.0.3'}, {0x588850}, ('cmn',),
-         EARLY, 'Early: it can be built, but not played yet.', '1.0.3', 196608, 10),
+         STARTS, 'Starts and reaches the choice of your Mii. Not playable yet.', '1.0.3', 196608, 10),
     Game('smrpg', 'Super Mario RPG', 'Super Mario RPG', 0x0100BC0018138000,
          {0x2323df8: '1.0.1'}, {0x5dc540}, ('Data',),
-         EARLY, 'Early: it can be built, but not played yet.', '1.0.1', 65536, 20),
+         EARLY, 'Early: it can be built, but stops right after the start.', '1.0.1', 65536, 20),
     Game('sm3dw', 'Super Mario 3D World + Bowser\'s Fury', 'Super Mario 3D World', 0x010028600EBDA000,
          {0x9c4a90: '1.2.2'}, {0x582540}, ('ObjectData', 'StageData', 'SystemData'),
-         EARLY, 'Early: it can be built, but not played yet.', '1.2.2', 262144, 10),
+         STARTS, 'Starts and shows its first menu, then stops. Not playable yet.', '1.2.2', 262144, 10),
 ]
 BY_ID = {g.id: g for g in GAMES}
 

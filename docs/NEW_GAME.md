@@ -1,0 +1,54 @@
+# Adding a game
+
+The builder can build more than one Switch game. Everything that belongs to one game is in [`scripts/games.py`](../scripts/games.py); the lifter, the
+renderer, sound, input and saves are shared. A new game usually builds soon; running needs the system functions it uses and Tomodachi Life does not.
+
+Never commit anything of the game: no code, pictures, names out of its files, or keys.
+
+## 1. Describe it
+
+Add a `Game(...)` line to `GAMES`: its id (also the name of its build folder, `build-linux-<id>`), names, title ID, the code size of `main` in each
+version, the code sizes of its `sdk`, and the folders in its RomFS. `setup.py` prints the sizes of a dump it does not know. Start with the status
+`EARLY`; the note is the sentence the builder shows, so say what really works.
+
+## 2. Build it
+
+```bash
+deps/venv/bin/python scripts/setup.py --target linux --game <id> --dump <folder with exefs and romfs>
+```
+
+## 3. See which functions are missing
+
+```bash
+deps/venv/bin/python scripts/run.py --game <id> --seconds 20 --userdata <test folder> --env SSBU_AUDIT_DUMP=audit.txt
+awk -F'\t' '$1=="import" && $4=="0" && $7=="0"{print $2}' build-linux-<id>/work/audit.txt
+```
+
+The first command writes every function the game imports and ends. The second prints those without an answer. For each one:
+
+- **Plain code of the SDK** (sums, strings, containers, Mii data): add its name to [`tools/lifter/sdklift_roots.txt`](../tools/lifter/sdklift_roots.txt), in the
+  block for the other games. It is then lifted from the player's own `sdk` file.
+- **A call to the console's system** (accounts, network, applets): write a small handler in [`runtime/nnmore.c`](../runtime/nnmore.c). It only fills gaps, so
+  Tomodachi Life stays as it is.
+
+## 4. Find out why it stops
+
+These go after `--env` (one each), and work with every game:
+
+| Setting | What it gives |
+|---|---|
+| `SSBU_TRACE=<file>` | the first three calls of every function, in `work/` |
+| `SSBU_IMPORT_COUNTS=1` | how often each function was called: a game that waits for something asks for it again and again |
+| `SSBU_FSLOG=1` | every file it opens |
+| `SSBU_SEQ="60:Z 90:Z"` | presses A by itself |
+| `SSBU_SHOT_EVERY=100` | a picture every 100 frames (`SSBU_SHOT_FROM`, `SSBU_SHOT_TO`, `SSBU_SHOT_DIR`) |
+| `SSBU_FRAMEDRAWS=<frame>` | the number of draws in 60 frames from there |
+| `SSBU_VK_UILOG=<frame>` | every pass, draw and copy of that frame, with its textures |
+
+## How far the others are
+
+| Game | State |
+|---|---|
+| Miitopia | 60 frames a second up to "Choose a Mii to represent you". The next step opens the console's Mii editor and needs its Mii parts (system title `0100000000000802`), which are not part of the game. |
+| Super Mario 3D World + Bowser's Fury | Shows its first menu. Loading a game stops: a model's shape number is outside its list. |
+| Super Mario RPG | Unity (IL2CPP). Starts its own code and stops at the first of about 340 missing functions; its films also need a player of their own (`subsdk0`). |

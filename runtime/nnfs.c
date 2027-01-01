@@ -746,6 +746,35 @@ static void fs_MountRom(Ctx *c) {                        /* (name, cache buffer,
     trace_printf("     fs mount rom \"%s\" -> %s (%x)\n", STR(0), g_rom_root, r);
     RET(r);
 }
+/* System data: parts of the console's own firmware some games read. Yours is used when you have it: the files of the archive in
+ * ..\\sysdata\\<title id>. The Mii parts (0100000000000802, heads, hair, faces) have stand-ins without one: empty packs, as
+ * emulators give, so the game runs and Miis have no faces. Anything else is "not found". */
+#define SYSDATA_MII 0x0100000000000802ull
+static void sysdata_mii_standin(const char *dir) {
+    static const char *const names[] = {"NXTextureLowLinear.dat", "NXTextureLowSRGB.dat", "NXTextureMidLinear.dat", "NXTextureMidSRGB.dat", "ShapeHigh.dat", "ShapeMid.dat"};
+    char path[MAX_PATH];
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        uint8_t head[16] = {'N', 'F', i < 4 ? 'T' : 'S', 'R', 1};
+        snprintf(path, sizeof path, "%s\\%s", dir, names[i]);
+        FILE *f = fopen(path, "wb");
+        if (f) { fwrite(head, 1, sizeof head, f); fclose(f); }
+    }
+}
+static void fs_MountSystemData(Ctx *c) {                 /* (const char *mount, SystemDataId, void *cache, size_t) */
+    char dir[MAX_PATH], own[MAX_PATH];
+    fs_roots();
+    snprintf(own, sizeof own, "..\\sysdata\\%016llx", (unsigned long long)c->x[1]);
+    snprintf(dir, sizeof dir, "%s", own);
+    if (!is_dir(own) && c->x[1] == SYSDATA_MII) {
+        CreateDirectoryA("..\\cache", NULL); CreateDirectoryA("..\\cache\\sysdata_mii", NULL);
+        snprintf(dir, sizeof dir, "..\\cache\\sysdata_mii");
+        sysdata_mii_standin(dir);
+    }
+    int have = is_dir(dir);
+    printf("nn::fs::MountSystemData \"%s\" (%016llx): %s\n", STR(0), (unsigned long long)c->x[1], !have ? "not available" : !strcmp(dir, own) ? "your console's" : "stand-in files (no Mii faces)");
+    RET(have ? mount_add(STR(0), MK_ROM, dir) : RESULT_PATH_NOT_FOUND);
+}
+static void fs_QueryMountSystemDataCacheSize(Ctx *c) { wr64(A0, 0x1000); RET(0); }
 static void fs_MountSaveData(Ctx *c) {                   /* (const char *name, const Uid &) */
     char dir[MAX_PATH];
     save_dir(dir, "save");
@@ -1163,6 +1192,13 @@ static void fs_RenameDirectory(Ctx *c) {
 /* DeleteDirectoryRecursively(path): the folder and everything below it. Journaled save data: the working copy goes at
  * once, the committed folder is deleted at the next Commit (its tombstone hides everything below it meanwhile). The root
  * of a mount is not deleted (UnsupportedOperation). */
+static void fs_CreateDirectory(Ctx *c);
+static void fs_DeleteDirectoryRecursively(Ctx *c);
+static void fs_CleanDirectoryRecursively(Ctx *c) {        /* everything below the folder goes, the folder stays */
+    uint64_t p = A0;
+    fs_DeleteDirectoryRecursively(c);
+    if (!c->x[0]) { c->x[0] = p; fs_CreateDirectory(c); }
+}
 static void fs_DeleteDirectoryRecursively(Ctx *c) {
     char rel[MAX_PATH], path[MAX_PATH];
     Mount *m;
@@ -1304,6 +1340,7 @@ static void acc_ListAllUsers(Ctx *c) { wr32(A0, 1); if ((int)A2 > 0) { wr64(A1, 
 static volatile LONG g_acc_user_open;                    /* the one local user {1, 0} has been opened (there is no CloseUser import) */
 int account_user_is_open(uint64_t lo, uint64_t hi) { return g_acc_user_open && lo == 1 && hi == 0; }
 static void acc_TryOpenPreselectedUser(Ctx *c) { wr64(A0, 1); wr64(A0 + 8, 0); wr64(A0 + 16, 0); InterlockedExchange(&g_acc_user_open, 1); RET(1); }
+static void acc_OpenUser(Ctx *c) { uint64_t h = A0, u = A1; wr64(h, rd64(u)); wr64(h + 8, rd64(u + 8)); wr64(h + 16, 0); InterlockedExchange(&g_acc_user_open, 1); RET(0); }   /* (UserHandle *out, const Uid &) */
 static void acc_GetUserId(Ctx *c) { wr64(A0, 1); wr64(A0 + 8, 0); RET(0); }
 /* CloseUser(const UserHandle &): only ARCropolis imports it, for the handle of its own TryOpenPreselectedUser; the game
  * keeps its own open, so the user stays open here (the console counts opens per handle). */
@@ -1385,11 +1422,13 @@ static const ImportDef fs_imports[] = {
     /* names only the Skyline plugins import (hostrt.c keeps them for nnro.c's binding) */
     {FS("11SetFileSizeENS0_10FileHandleEl"), fs_SetFileSize}, {FS("9FlushFileENS0_10FileHandleE"), fs_FlushFile},
     {FS("10RenameFileEPKcS2_"), fs_RenameFile}, {FS("15RenameDirectoryEPKcS2_"), fs_RenameDirectory},
-    {FS("26DeleteDirectoryRecursivelyEPKc"), fs_DeleteDirectoryRecursively},
+    {FS("26DeleteDirectoryRecursivelyEPKc"), fs_DeleteDirectoryRecursively}, {FS("25CleanDirectoryRecursivelyEPKc"), fs_CleanDirectoryRecursively},
+    {FS("15MountSystemDataEPKcNS_3ncm12SystemDataIdEPvm"), fs_MountSystemData}, {FS("29QueryMountSystemDataCacheSizeEPmNS_3ncm12SystemDataIdE"), fs_QueryMountSystemDataCacheSize},
     {FS("3fsa8RegisterEPKcONSt3__110unique_ptrINS1_11IFileSystemENS4_14default_deleteIS6_EEEE"), fs_fsa_Register},
     {FS("6detail14CheckMountNameEPKc"), fs_CheckMountName}, {FS("6detail8AllocateEm"), fs_detail_Allocate},
     {FS("6detail10DeallocateEPvm"), fs_detail_Deallocate}, {AC("9CloseUserERKNS0_10UserHandleE"), acc_CloseUser},
     {AC("10InitializeEv"), fs_ok}, {AC("12ListAllUsersEPiPNS0_3UidEi"), acc_ListAllUsers},
+    {AC("8OpenUserEPNS0_10UserHandleERKNS0_3UidE"), acc_OpenUser},
     {AC("22TryOpenPreselectedUserEPNS0_10UserHandleE"), acc_TryOpenPreselectedUser},
     {AC("9GetUserIdEPNS0_3UidERKNS0_10UserHandleE"), acc_GetUserId}, {AC("11GetNicknameEPNS0_8NicknameERKNS0_3UidE"), acc_GetNickname},
     {AC("16GetUserExistenceEPbRKNS0_3UidE"), acc_out_true},

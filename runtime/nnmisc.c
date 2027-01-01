@@ -65,6 +65,7 @@ static const char *safe_str(uint64_t p) { return p > 0x10000 ? (const char *)(ui
  * forwards to whatever handler is registered for the C++ name (looked up on first use). */
 static ImportFn forward_target(Ctx *c, const char *name) {
     ImportFn f = import_lookup(name);
+    if (!f) f = extra_import_lookup(name);                /* the game imports the wrapper only */
     if (!f) fatal(c, "nnmisc: no handler for %s, needed by a C wrapper", name);
     return f;
 }
