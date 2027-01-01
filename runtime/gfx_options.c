@@ -24,7 +24,7 @@ static int g_gfx_menu = 1, g_gfx_volume = -1;      /* U1: menu = on (default) | 
 static char g_gfx_language[16];                      /* U1: language = auto ("") | a code */
 int gfx_menu(void) { gfx_options(); return g_gfx_menu; }
 static int g_gfx_stats;                              /* U1: stats_overlay = off | on */
-/* frame_rate = 60 (default: always 60; the game's logic counts refreshes, so it keeps its speed) | auto (60 with the
+/* Tomodachi Life only (display_rate_choice). frame_rate = 60 (default: always 60; the game's logic counts refreshes, so it keeps its speed) | auto (60 with the
  * adaptive fallback to 30 of display.c) | 30 (as on the console). TOMO_FRAME_RATE wins. */
 static int g_gfx_fps = 60, g_gfx_fps_auto;
 int gfx_frame_rate_auto(void) { gfx_options(); return g_gfx_fps_auto; }      /* frame_rate = auto: 60, and 30 for a while when the PC cannot hold it */
@@ -164,7 +164,7 @@ static const char *const k_default_ini =
 ";   vsync = clock; those three keys of the file are then not used. The log says which profile is active.\r\n"
 "profile = custom\r\n"
 "\r\n"
-"; frame_rate = 60 | auto | 30\r\n"
+"; frame_rate = 60 | auto | 30      (Tomodachi Life only: every other game runs at its own frame rate, which sets its speed)\r\n"
 ";   60: presented at 60 frames per second, always; the game's logic counts the display's refreshes, so it keeps its\r\n"
 ";   speed. auto: 60, and 30 for a while when the PC cannot hold 60 in a scene (for a weak PC). 30: as on the console.\r\n"
 ";   TOMO_FRAME_RATE / TOMO_INTERVAL win.\r\n"

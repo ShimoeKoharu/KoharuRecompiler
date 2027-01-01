@@ -1651,11 +1651,13 @@ static void draw_menu(int cw, int ch) {
  * arrow keys move, left / right change a value, A / Enter changes or chooses, B / Esc / Backspace goes back; the mouse
  * points and clicks, the wheel moves. SSBU_MENU_CLASSIC=1 (and the old SSBU_MENU_TEST): the Dear ImGui pages instead. */
 extern "C" double display_refresh_hz(void);
+extern "C" int display_rate_choice(void);
 extern "C" void tomo_save_now(void);
 extern "C" int tomo_save_state(void);
 enum { T_SCREEN, T_SIZE, T_RES, T_UPSCALE, T_SHARP, T_FRAMEGEN, T_WIDE, T_FPS, T_VSYNC, T_RENDER, T_VOLUME, T_LANG, T_FF, T_FASTM, T_CTRL, T_MOUSE, T_SAVE, T_QUIT, T_N };
 enum { A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK };
 static int t_shown(int row) {
+    if (row == T_FPS && !display_rate_choice()) return 0;      /* the other games have one frame rate, their own */
 #ifdef __ANDROID__
     return row != T_SCREEN && row != T_SIZE && row != T_RENDER && row != T_MOUSE;      /* a handheld: no window, Vulkan only, no mouse */
 #else

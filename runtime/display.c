@@ -1057,15 +1057,19 @@ static void adapt_frame(LARGE_INTEGER now) {
         if (++at30 >= 600) { InterlockedExchange(&g_interval, 1); over = at30 = 0; static int n; if (n++ < 20) printf("display: frame_rate 60: frames take %.1f ms: 60 fps again%c", ema, 10); }
     }
 }
+/* Only Tomodachi Life keeps its speed when it is shown more often than it asked for. Miitopia asks for 2 refreshes a frame and moves everything by
+ * a fixed step per frame: halved as below it ran twice as fast (user, 2027-01-01). Every other game gets the interval it asks for. */
+int display_rate_choice(void) { return g_main.text_size == 0x25ce6a0 || g_main.text_size == 0x256d250; }
 void display_set_interval(int n) {
     /* frame_rate = 60 (graphics.ini): the game asks for 2 refreshes per frame (30 fps); its logic steps by the refreshes
      * its VSync Count Thread counted, so presenting every refresh keeps its speed (measured 2026-10-24: a fade after a
      * key took the same time at 30 and 60 fps). TOMO_INTERVAL=<n> replaces the game's value outright (tests). */
+    {   static int asked = -1, logged; if (n != asked && logged < 12) { logged++; asked = n; printf("display: the game asks for %d refresh%s a frame%c", n, n == 1 ? "" : "es", 10); } }
     static int force = -2;
     if (force == -2) force = getenv("TOMO_INTERVAL") ? atoi(getenv("TOMO_INTERVAL")) : -1;
     if (force >= 0) n = force;
     else if (g_rate_ctl) InterlockedExchange(&g_adapt, gfx_frame_rate() >= 60);      /* the game chose this interval itself (display_rate_site) */
-    else if (n > 1 && gfx_frame_rate() >= 60) { n /= 2; InterlockedExchange(&g_adapt, n == 1); }
+    else if (n > 1 && display_rate_choice() && gfx_frame_rate() >= 60) { n /= 2; InterlockedExchange(&g_adapt, n == 1); }
     else InterlockedExchange(&g_adapt, 0);
     InterlockedExchange(&g_interval, n < 0 ? 0 : n > 5 ? 5 : n);
 }

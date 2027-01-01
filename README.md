@@ -22,7 +22,7 @@ It builds the four games [listed below](#games), not every Switch game: each one
 | Game | Version | State |
 |---|---|---|
 | **Tomodachi Life: Living the Dream** | 1.0.4, or 1.0.0 without the update | Playable |
-| **Miitopia** | 1.0.3 | Plays from the start, with a Mii maker made for this project, to the first world map. The Mii maker needs the Mii parts of your console: setup takes them from a cartridge image (`.xci`) of any game or from a dump of your console's firmware, when it finds one |
+| **Miitopia** | 1.0.3 | Plays from the start, with a Mii maker made for this project, to the first world map, at its own 30 frames a second (frame generation makes it smoother). The Mii maker needs the Mii parts of your console: setup takes them from a cartridge image (`.xci`) of any game or from a dump of your console's firmware, when it finds one |
 | **Super Mario 3D World + Bowser's Fury** | 1.2.2 | Plays: title, world map, the first level and saving in 3D World, and the start of Bowser's Fury, at 60 frames a second. Not fixed yet: now and then a stretched shape lies across the picture for two or three seconds |
 | **Super Mario RPG** | 1.0.1 | Plays: title, opening film, the first rooms of Bowser's Keep, the menus, battles and saving, at 60 frames a second, with sound |
 
@@ -110,7 +110,7 @@ error `0x00000004`. To update, open **Updates** in the builder.
 ## Settings
 
 **PC Settings** opens in the game with **F1**, a controller's **HOME** / Guide button, or **-** and **+** held together for a second. It has the
-window, resolution, upscaling, sharpening, frame generation, widescreen, frame rate, vsync, renderer, volume, language, mouse and controls. A
+window, resolution, upscaling, sharpening, frame generation, widescreen, frame rate (Tomodachi Life only), vsync, renderer, volume, language, mouse and controls. A
 star marks what changes at the next start.
 
 - **Upscaling** is for a resolution below the window's. FSR 1 enlarges each picture. Temporal, FSR 2, FSR 3, FSR 4 and DLSS build a sharper one from
