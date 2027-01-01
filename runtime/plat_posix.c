@@ -332,8 +332,11 @@ static void obj_release(PlatObj *o) {
     pthread_cond_destroy(&o->cv);
     free(o);
 }
-#define FD_TAG 0x7f0000000000ULL                 /* _get_osfhandle: FD_TAG + fd */
-#define PID_TAG 0x7e0000000000ULL                /* OpenProcess: PID_TAG + pid */
+/* Above bit 47: no address of a process has these bits. (They were 0x7f00........ and 0x7e00........, which is where Linux
+ * puts memory in one start of a few dozen: a thread, event or file object there was taken for a descriptor. ResumeThread then
+ * did nothing and the game stayed on its first black picture, or a wait or a file failed.) */
+#define FD_TAG 0x00fd000000000000ULL             /* _get_osfhandle: FD_TAG + fd */
+#define PID_TAG 0x00fe000000000000ULL            /* OpenProcess: PID_TAG + pid */
 static int is_tagged(HANDLE h, uint64_t tag) { return ((uint64_t)(uintptr_t)h & ~0xffffffffULL) == tag; }
 static int is_obj(HANDLE h) { return h && h != INVALID_HANDLE_VALUE && h != PSEUDO_THREAD && h != PSEUDO_PROCESS && !is_tagged(h, FD_TAG) && !is_tagged(h, PID_TAG); }
 
