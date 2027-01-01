@@ -21,7 +21,8 @@ typedef struct VStage {
     VkPipeline cp; VkPipelineLayout cl; VkDescriptorSetLayout cdl[2];      /* compute stage: its pipeline */
     uint32_t local[3];
     VSmp smp[64];
-    VkShaderModule mod; struct VStage *next, *next_h;
+    VkShaderModule mod; uint64_t spv; int mod_users;      /* spv: the module's file (0: not on disk, the module stays); see mod_use */
+    struct VStage *next, *next_h;
     VkPipeline lib, lib2; volatile LONG lib_state, lib2_state;      /* session 9 (SSBU_VK_GPL=2): the stage's pipeline library; lib2: a vertex stage with the empty fragment shader state */
     uint32_t bx_hint[8];                           /* TEX.B: where its handles are loaded from (MxOut.bx_hint; nvn_vk_draw.c bx_scan) */
 } VStage;
@@ -165,7 +166,7 @@ static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *
     if (!g_glsl_to_spirv(stage, glsl, &words, &count, log, sizeof log)) { printf("nvn_vk: %s: glslang rejected the translated text: %s\n", what, log); fflush(stdout); return NULL; }
     snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
     FILE *fp = fopen(path, "wb");
-    if (fp) { fwrite(words, 4, count, fp); fclose(fp); }
+    if (fp) { int whole = fwrite(words, 4, count, fp) == count; if (fclose(fp) || !whole) remove(path); }      /* (a full disk) */
     if (g_offline) { g_spirv_free(words); InterlockedIncrement64(&R.modules); return (VkShaderModule)(uintptr_t)1; }
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     ci.codeSize = count * 4; ci.pCode = words;
@@ -173,6 +174,33 @@ static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *
     g_spirv_free(words);
     InterlockedIncrement64(&R.modules);
     return mod;
+}
+/* The driver keeps a copy of a module's whole SPIR-V: 1 GB for the 9000 stages of Super Mario 3D World or Miitopia, which nothing
+ * reads again once the stage's pipeline library is made. So a module lives only while something is made from it (mod_use ..
+ * mod_done, any thread, without g_sh_lock); the next user reads its file again. TOMO_KEEP_MODULES=1: kept, as before. */
+static LONG64 g_mod_dropped, g_mod_again;
+static VkShaderModule mod_use(VStage *v) {
+    EnterCriticalSection(&g_sh_lock);
+    v->mod_users++;                                /* from here on nobody drops it */
+    VkShaderModule m = v->mod;
+    LeaveCriticalSection(&g_sh_lock);
+    if (m || !v->spv) return m;
+    m = module_from_spv(v->spv);
+    if (!m) vkd_fail("the shader file spv/%016llx.spv in the cache folder was there at the start and cannot be read now. Start the game again", (unsigned long long)v->spv);
+    EnterCriticalSection(&g_sh_lock);
+    VkShaderModule extra = NULL;
+    if (v->mod) { extra = m; m = v->mod; } else { v->mod = m; g_mod_again++; }      /* another user was faster */
+    LeaveCriticalSection(&g_sh_lock);
+    if (extra) vkDestroyShaderModule(V.device, extra, NULL);
+    return m;
+}
+static void mod_done(VStage *v, int drop) {        /* drop: whoever comes next can read it again */
+    static int keep = -1; if (keep < 0) keep = getenv("TOMO_KEEP_MODULES") && atoi(getenv("TOMO_KEEP_MODULES"));
+    VkShaderModule m = NULL;
+    EnterCriticalSection(&g_sh_lock);
+    if (--v->mod_users == 0 && drop && v->spv && !keep) { m = v->mod; v->mod = NULL; g_mod_dropped++; }
+    LeaveCriticalSection(&g_sh_lock);
+    if (m) vkDestroyShaderModule(V.device, m, NULL);
 }
 static int stage_rec_read(int s, uint64_t vh, StageRec *r) {
     char path[128];
@@ -190,7 +218,7 @@ static void vstage_from_rec(VStage *v, const StageRec *r, uint64_t vh, VkShaderM
     memcpy(v->bx_hint, r->bx_hint, sizeof v->bx_hint);
     v->cbufs = r->cbufs; v->ssbos = r->ssbos; v->ssbo_w = r->ssbo_w; v->images = r->images; v->dep = r->dep; v->tex_units = r->tex_units; v->in_attr = r->in_attr; v->out_attr = r->out_attr;
     v->uses_alpha = r->uses_alpha; v->nsmp = r->nsmp; memcpy(v->smp, r->smp, sizeof v->smp);
-    v->mod = mod; v->ok = 1;
+    v->mod = mod; v->spv = r->spv; v->ok = 1;
 }
 static int key_fits(int s, const uint32_t *want, const uint32_t *have, uint32_t dep, uint32_t tex) {
     uint32_t da = s == 0 ? dep | dep << 16 : 0;      /* 2026-10-20: bit 16 + n of key[0] = attribute n decoded from A2B10G10R10 SNORM (records made before carry no such bits) */
@@ -272,6 +300,8 @@ static void vstage_build(VStage *v, const SSrc *src) {
             }
             free(out.glsl);
             v->ok = v->mod != NULL;
+            snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)spv_hash);
+            if (v->ok && (fp = fopen(path, "rb")) != NULL) { v->spv = spv_hash; fclose(fp); }
             if (v->ok) {                           /* the canonical key: only the bits the code looks at */
                 VarRec e;
                 v->key[0] &= v->dep; v->key[1] &= v->dep; v->key[2] &= v->tex_units; v->key[3] &= v->tex_units;
@@ -486,8 +516,8 @@ static PairLib *pairlib_ensure(VStage *vs, VStage *fs, int samples, int sshade, 
     VkPipelineShaderStageCreateInfo st[2];
     memset(st, 0, sizeof st);
     st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = vs->mod; st[0].pName = "main";
-    st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = fs ? fs->mod : NULL; st[1].pName = "main";
+    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = mod_use(vs); st[0].pName = "main";
+    st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = fs ? mod_use(fs) : NULL; st[1].pName = "main";
     VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     vp.viewportCount = 1; vp.scissorCount = 1;
     VkPipelineRasterizationProvokingVertexStateCreateInfoEXT pv = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT};
@@ -509,6 +539,7 @@ static PairLib *pairlib_ensure(VStage *vs, VStage *fs, int samples, int sshade, 
     gi.pNext = &gl; gi.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT; gi.stageCount = fs ? 2 : 1; gi.pStages = st; gi.pViewportState = &vp; gi.pRasterizationState = &rs; gi.pMultisampleState = &ms;
     gi.pDepthStencilState = &ds; gi.pDynamicState = &dy; gi.layout = l->layout;
     VkResult r = pw_graphics(g_pcache, &gi, &l->lib);
+    mod_done(vs, 0); if (fs) mod_done(fs, 0);      /* without stage libraries a stage is used once per pipeline: kept */
     if (r != VK_SUCCESS) vkd_fail("vkCreateGraphicsPipelines, pair library (vertex stage %u, fragment stage %u): %s", vs->id, fs ? fs->id : 0, vk_result_name(r));
     LONG64 dt = tk() - t0;
     EnterCriticalSection(&g_sh_lock);
@@ -630,7 +661,7 @@ static VkPipeline stagelib_ensure(VStage *v, int alone, int *how) {
     *how = 1;
     int isfs = v->stage == 1;
     VkPipelineShaderStageCreateInfo st = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-    st.stage = isfs ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT; st.module = v->mod; st.pName = "main";
+    st.stage = isfs ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT; st.module = mod_use(v); st.pName = "main";
     VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     vp.viewportCount = 1; vp.scissorCount = 1;
     VkPipelineRasterizationProvokingVertexStateCreateInfoEXT pv = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT};
@@ -669,6 +700,7 @@ static VkPipeline stagelib_ensure(VStage *v, int alone, int *how) {
         if (mk) { fprintf(mk, "The graphics driver refused a stage library (%s): the game uses whole pipelines from the next start. Delete this file to try the libraries again.\n", vk_result_name(r)); fclose(mk); }
         vkd_fail("vkCreateGraphicsPipelines, stage library (%s stage %u): %s. START THE GAME AGAIN: from now on it uses whole pipelines, which this driver accepts", isfs ? "fragment" : "vertex", v->id, vk_result_name(r));
     }
+    mod_done(v, 1);
     LONG64 dt = tk() - t0;
     fb_note(0, &fb_all, dt);
     EnterCriticalSection(&g_sh_lock);
@@ -799,8 +831,8 @@ static double pipe_build(Pipe *p) {
     VkPipelineShaderStageCreateInfo st[2];
     memset(st, 0, sizeof st);
     st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = vs->mod; st[0].pName = "main";
-    st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = fs ? fs->mod : NULL; st[1].pName = "main";
+    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = mod_use(vs); st[0].pName = "main";
+    st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = fs ? mod_use(fs) : NULL; st[1].pName = "main";
     VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology = k->topo_class == 0 ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : k->topo_class == 1 ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
@@ -849,6 +881,7 @@ static double pipe_build(Pipe *p) {
     gi.pNext = &ri; gi.stageCount = fs ? 2 : 1; gi.pStages = st; gi.pInputAssemblyState = &ia; gi.pViewportState = &vp; gi.pRasterizationState = &rs; gi.pMultisampleState = &ms;
     gi.pDepthStencilState = &ds; gi.pColorBlendState = &cb; gi.pDynamicState = &dy; gi.layout = p->layout; NVK_VI_PIPE(k, dyn, &gi)
     VkResult r = pw_graphics(g_pcache, &gi, &p->p);
+    mod_done(vs, gpl_sep()); if (fs) mod_done(fs, gpl_sep());
     if (r != VK_SUCCESS) vkd_fail("vkCreateGraphicsPipelines (vertex stage %u, fragment stage %u, %d colour targets, depth format %d): %s", k->vs, k->fs, k->ncolor, k->dfmt, vk_result_name(r));
     InterlockedIncrement64(&R.pipelines);
     EnterCriticalSection(&g_sh_lock);
@@ -1486,8 +1519,10 @@ static PrepSt prep_stage(const SSrc *src, uint32_t fo, int alone) {
     InterlockedAdd64(&g_prep_tr_tk, t1 - t0);
     if (t->ok && D.has_gpl && gpl_sep() && stage_fits_universal(t)) {
         int lh;
+        mod_use(t);                                /* read once for both */
         stagelib_ensure(t, 0, &lh); InterlockedIncrement64(&g_prep_libs);
         if (alone) { stagelib_ensure(t, 1, &lh); InterlockedIncrement64(&g_prep_libs); }
+        mod_done(t, 1);
         InterlockedAdd64(&g_prep_lib_tk, tk() - t1);
     }
     if (t->lib) vkDestroyPipeline(V.device, t->lib, NULL);
@@ -1892,6 +1927,7 @@ static void m4_report(void) {
     printf("nvn_vk: descriptor pools: at most %lld in one command buffer, %lld command buffers handed over early because they had filled 16\n", (long long)g_pool_peak, (long long)g_pool_splits);
     printf("nvn_vk_m4: holds of the render thread at a draw: %lld, %.0f ms in all, longest %.1f ms (stage made at the draw %lld / %.0f ms, stage waited for %lld / %.0f ms, pipeline made at the draw %lld / %.0f ms, pipeline waited for %lld / %.0f ms)\n",
            (long long)n, (double)t * k, (double)g_hold_max * k, (long long)g_hold_n[0], (double)g_hold_tk[0] * k, (long long)g_hold_n[1], (double)g_hold_tk[1] * k, (long long)g_hold_n[2], (double)g_hold_tk[2] * k, (long long)g_hold_n[3], (double)g_hold_tk[3] * k);
+    printf("nvn_vk_m4: shader modules let go after use: %lld, read again: %lld\n", (long long)g_mod_dropped, (long long)g_mod_again);
     printf("nvn_vk_m4: workers: %lld programs handed over, %lld stages made by them, %lld pipelines made by them; look-ahead: %lld pipelines and %lld draws with stages still to make sent ahead, %.0f ms of reading in all; blind prediction: %lld keys, %lld used; pass signatures %d; nvnProgramSetShaders held its caller %lld times, %.0f ms in all\n",
            (long long)g_w_progs, (long long)g_w_stages, (long long)g_w_pipes, (long long)g_scan_pipes, (long long)g_scan_jobs, (double)g_tm[9] * k, (long long)g_pred_made, (long long)g_pred_used, g_nsig, (long long)g_set_held, (double)g_set_held_tk * k);
     printf("nvn_vk_cscan: searches for a container header: %lld made (%lld given up at their time budget); answered by an interval a failed search had proved empty: %lld at once, %lld after looking at the steps above it\n", (long long)g_cs_search, (long long)g_cs_gaveup, (long long)g_cs_neg_hit, (long long)g_cs_neg_ext);
@@ -1962,13 +1998,13 @@ static DWORD WINAPI pcprobe_main(void *arg) {
     VStage *src = NULL;
     (void)arg;
     EnterCriticalSection(&g_sh_lock);
-    for (int i = 0; i < 4096 && !src; i++) for (VStage *v = g_vstage[i]; v; v = v->next) if (v->ok && v->stage == 1 && v->lib_state == 2 && v->mod && !v->temp) { src = v; break; }
+    for (int i = 0; i < 4096 && !src; i++) for (VStage *v = g_vstage[i]; v; v = v->next) if (v->ok && v->stage == 1 && v->lib_state == 2 && (v->mod || v->spv) && !v->temp) { src = v; break; }
     LeaveCriticalSection(&g_sh_lock);
     if (!src) return 0;
     for (int round = 0; !g_pcprobe_stop || round < 20; round++) {
         static VStage t;
         int how;
-        t = *src; t.lib = NULL; t.lib2 = NULL; t.lib_state = 0; t.lib2_state = 0; t.temp = 1;
+        t = *src; t.lib = NULL; t.lib2 = NULL; t.lib_state = 0; t.lib2_state = 0; t.temp = 1; t.mod_users = 0; if (t.spv) t.mod = NULL;
         LONG64 t0 = tk();
         stagelib_ensure(&t, 0, &how);
         LONG64 dt = tk() - t0;
