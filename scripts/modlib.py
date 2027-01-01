@@ -33,7 +33,8 @@ LIST, MERGED, MADE = 'mods.txt', '.merged', 'made_for_pc.json'
 SHARE = ('.ltd', '.ltdf', '.ltdc', '.ltdg', '.ltdi', '.ltde', '.ltdo', '.ltdl')
 MAX_UNPACKED = 4 << 30
 MERGE_FORMAT = 1                                          # raise when merge() makes something else from the same mods
-# mods that replace the game's program and are made again here as code mods: SHA-256 of their exefs/main -> (code_mods folder, files at the wrong place)
+# mods that replace the game's program and are made again here as code mods: SHA-256 of their exefs/main -> (code_mods folder, files the
+# game never read, where they lay in the mod: left out. An older version of this program moved them to where the game does read them)
 REMADE = {'0d54534a41c3bfb48a41379c6b1982251960116e7b91237d7da32b5e3f1e7f80':
           ('size_by_height', {'Main.camera__MiiTouchCameraParam.bgyml': 'MiiTouchCameraParam/Main.camera__MiiTouchCameraParam.bgyml'})}
 PARTS_TABLE = 'RSDB/MiiParts.Product.100.rstbl.byml.zs'
@@ -254,10 +255,9 @@ class Library:
                 raise ModError('This mod needs a newer build of the game: press Build again first.')
             shutil.rmtree(d)                              # (of the copy being added)
             for romfs in find(folder, 'romfs'):
-                for old, new in places.items():
+                for old in places:
                     if os.path.isfile(os.path.join(romfs, old)):
-                        os.makedirs(os.path.dirname(os.path.join(romfs, new)), exist_ok=True)
-                        os.replace(os.path.join(romfs, old), os.path.join(romfs, new))
+                        os.remove(os.path.join(romfs, old))
             with open(os.path.join(folder, MADE), 'w', encoding='utf-8') as f:
                 json.dump({'code': code}, f)
             self.take_code(folder)
@@ -270,6 +270,11 @@ class Library:
                 code = os.path.basename(str(json.load(f)['code']))
         except (OSError, ValueError, KeyError, TypeError):
             return
+        for known, places in REMADE.values():
+            for moved in places.values() if known == code else ():
+                moved = os.path.join(folder, 'romfs', *moved.split('/'))
+                if os.path.isfile(moved):
+                    os.remove(moved)
         src = os.path.join(self.build, 'work', 'code_mods', code, PLUGIN)
         if os.path.isfile(src):
             put_file(src, os.path.join(folder, PLUGIN))

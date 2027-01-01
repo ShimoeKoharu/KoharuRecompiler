@@ -244,6 +244,32 @@ class Islands(unittest.TestCase):
         self.assertEqual(sizes, [262144, 131072, 65536])
 
 
+class Remade(unittest.TestCase):
+    def test_files_the_game_never_read_are_left_out(self):
+        """SizeMod's camera file lies where the game does not look; put in its place it stood the camera outside the room"""
+        import hashlib
+        code, places = 'size_by_height', {'Main.bgyml': 'Cam/Main.bgyml'}
+        with tempfile.TemporaryDirectory() as tmp:
+            build, mod = os.path.join(tmp, 'build'), os.path.join(tmp, 'mod')
+            write(os.path.join(build, 'work', 'code_mods', code, modlib.PLUGIN), b'new')
+            write(os.path.join(mod, 'exefs', 'main'), b'program')
+            write(os.path.join(mod, 'romfs', 'Main.bgyml'))
+            write(os.path.join(mod, 'romfs', 'Other.bin'))
+            old, modlib.REMADE = modlib.REMADE, {hashlib.sha256(b'program').hexdigest(): (code, places)}
+            try:
+                lib = modlib.Library(build=build, root=os.path.join(tmp, 'mods'))
+                self.assertTrue(lib.prepare(mod))
+                self.assertEqual(sorted(os.listdir(os.path.join(mod, 'romfs'))), ['Other.bin'])
+                moved = write(os.path.join(mod, 'romfs', 'Cam', 'Main.bgyml'))      # as an older version left it
+                write(os.path.join(mod, modlib.PLUGIN), b'old')
+                lib.take_code(mod)
+                self.assertFalse(os.path.exists(moved))
+                with open(os.path.join(mod, modlib.PLUGIN), 'rb') as f:
+                    self.assertEqual(f.read(), b'new')
+            finally:
+                modlib.REMADE = old
+
+
 class Points(unittest.TestCase):
     def test_the_lists_are_the_same(self):
         """tools/lifter/mod_points.py (the build) and tomo.c (what a plugin may ask for)"""
