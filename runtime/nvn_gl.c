@@ -1420,6 +1420,39 @@ static uint64_t tex_ww_newest(Tex *t, const uint8_t *src) {
     if (on && r && !g_wws_sync && !t->b.packaged) { ww_chunk_mark((uint64_t)(uintptr_t)src, t->data_size); t->ww_marked = 1; }
     return r;
 }
+/* keyfont.c: a font's button icons as keyboard keys, in its memory before the texture is looked at */
+void *keyfont_find(uint8_t *texels, const TexLayout *L, size_t size);
+int keyfont_sync(void *font, const TexLayout *L);
+int nnfontll_icons_swap(uint8_t *px, size_t stride, int W, int H, int style);      /* nnfontll.c */
+int nnpad_glyph_style(void);                       /* nnpad_sdl.c */
+/* The atlas a game draws its outline glyphs into: the icons of the device used before become the new one's. Looked at once
+ * more a second later (a glyph that was being drawn while the device changed). */
+static void glyph_atlas_look(Tex *t) {
+    static long long asked = -100; static int style;
+    if (g_st.frames - asked >= 15 || g_st.frames < asked) { style = nnpad_glyph_style(); asked = g_st.frames; }
+    if (t->keyfont_style < 0) t->keyfont_style = style;
+    if (t->keyfont_style == style && (!t->keyfont_tick || g_st.frames < t->keyfont_tick)) return;
+    LONG64 t0 = pf_now();
+    int first = t->keyfont_style != style, n = nnfontll_icons_swap(t->mem, t->b.stride ? (size_t)t->b.stride : (size_t)t->b.width, t->b.width, t->b.height, style);
+    LARGE_INTEGER q; QueryPerformanceFrequency(&q);
+    if (first || n) printf("keyfont: %d icons in the %dx%d glyph atlas changed to style %d in %.1f ms\n", n, t->b.width, t->b.height, style, (double)(pf_now() - t0) * 1000.0 / (double)q.QuadPart);
+    t->keyfont_style = style; t->keyfont_tick = first ? g_st.frames + 60 : 0;
+    if (n) ww_note((uint64_t)(uintptr_t)t->mem, t->data_size);
+}
+static void keyfont_look(Tex *t) {
+    TexLayout L;
+    if (t->keyfont_seen == 2) { glyph_atlas_look(t); return; }
+    if (!t->keyfont_seen) {
+        t->keyfont_seen = 1;
+        if (t->b.format == 1 && (t->b.flags & 0x10) && !t->b.packaged && t->mem && t->b.width >= 1024 && t->b.height >= 1024 && !(t->limit && t->mem + t->data_size > t->limit)) { t->keyfont_seen = 2; t->keyfont_style = -1; return; }
+        if (t->b.format != 0x49 || t->b.packaged || !t->mem || t->b.width < 256 || t->b.height < 256 || (t->limit && t->mem + t->data_size > t->limit)) return;
+        tex_lay(&t->b, &L);
+        t->keyfont = keyfont_find(t->mem, &L, t->data_size);
+    }
+    if (!t->keyfont) return;
+    tex_lay(&t->b, &L);
+    if (keyfont_sync(t->keyfont, &L)) ww_note((uint64_t)(uintptr_t)t->mem, t->data_size);
+}
 static void tex_sync_a(Tex *t, int async) {
     Fmt f;
     if (t->dec_pending && !async) dec_finish(t);
@@ -1433,6 +1466,7 @@ static void tex_sync_a(Tex *t, int async) {
     if (t->gpu_written && f.kind != 4) return;     /* (compressed, so no render target: after a copy into it only the CPU changes it. Done in the face paint editor encodes the new paint into its BC1 copy from the CPU, issue #36) */
     if (!t->b.packaged && t->limit && src + t->data_size > t->limit) return;
     if (t->b.packaged && t->uploaded) return;      /* packaged data is consumed once at creation */
+    keyfont_look(t);
     LONG64 pf0 = pf_now();
     HS_IN("texture check (write watch, hash)", 0);
     uint64_t newest = tex_ww_newest(t, src);
@@ -10312,6 +10346,7 @@ int nvn_front_tex_changed(Tex *t) {
     if (t->gpu_written && f.kind != 4) return 0;
     if (!t->b.packaged && t->limit && src + t->data_size > t->limit) return 0;
     if (t->b.packaged && t->uploaded) return 0;
+    keyfont_look(t);
     LONG64 pf0 = pf_now();
     uint64_t newest = tex_ww_newest(t, src);      /* table lookups once its chunks are in the scan: no system call per texture */
     if (newest) {

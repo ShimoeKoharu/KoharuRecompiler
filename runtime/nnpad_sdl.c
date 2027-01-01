@@ -763,6 +763,11 @@ int nnpad_kb_vk_at(int idx, int k) {                  /* the k-th key of a targe
     return idx >= 0 && idx < 24 && k >= 0 && k < KB_KEYS ? g_cfg.kb_vk[idx][k] : 0;
 }
 int nnpad_kb_vk(int idx) { return nnpad_kb_vk_at(idx, 0); }
+int nnpad_kb_serial(void) {                        /* keyfont.c: another number when a target's first key is another one */
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < 24; i++) h = (h ^ (uint32_t)nnpad_kb_vk(i)) * 16777619u;
+    return (int)(h & 0x7fffffff);
+}
 
 /* ================================================================ tools: --pad-test, --pad-map */
 static int active_sources(const Dev *d, char out[][24], int max) {
@@ -1465,8 +1470,9 @@ static const char *const g_type_label[NTYPE] = {"Xbox", "PlayStation", "Switch",
 static Dev *dev_at(int index);
 int nnpad_glyph_style(void) {
     int style = 0;
-    static int force = -2;                         /* TOMO_GLYPHS=ps | keys | letters (TEST) */
-    if (force == -2) { const char *e = getenv("TOMO_GLYPHS"); force = e ? !_stricmp(e, "ps") ? 1 : !_stricmp(e, "keys") ? 2 : 0 : -1; }
+    static int force = -2;                         /* TOMO_GLYPHS=ps | keys | letters | flip (TEST; flip: keys and letters in turn, 5 s each) */
+    if (force == -2) { const char *e = getenv("TOMO_GLYPHS"); force = e ? !_stricmp(e, "ps") ? 1 : !_stricmp(e, "keys") ? 2 : !_stricmp(e, "flip") ? 3 : 0 : -1; }
+    if (force == 3) return GetTickCount64() / 5000 & 1 ? 2 : 0;
     if (force >= 0) return force;
     if (!g_sdl_ok) return 0;
     lock();

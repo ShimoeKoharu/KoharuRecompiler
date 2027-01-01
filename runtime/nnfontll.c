@@ -743,11 +743,11 @@ static void home_path(Path *path) {               /* path: the A icon's outline,
 /* The A B X Y icons (U+E0E0..E0E3, and the U+E0A0..E0A3 set) for a PlayStation pad (2026-10-30, user: the controller's own
  * symbols in the game): the icon's circle, its size and place, with cross (A), circle (B), square (X) or triangle (Y) cut
  * out, the buttons that act as A B X Y on such a pad (nnpad_sdl.c def_map). Drawn when player 1 is a PlayStation pad when
- * the game asks for the glyph; the game keeps glyphs it drew before. */
+ * the game asks for the glyph; the game keeps glyphs it drew before, and nnfontll_icons_swap changes those. */
 int nnpad_glyph_style(void);                      /* nnpad_sdl.c: 1 = PlayStation symbols */
-static int ps_button(const FontData *f, uint32_t code) {
+static int ps_button(const FontData *f, uint32_t code, int style) {
     /* the system's icon font, or the game's own (NinDev-TCExt: "Press A" on the title, the hints) */
-    return (f->shared || strstr(f->name, "TCExt")) && ((code >= 0xe0e0u && code <= 0xe0e3u) || (code >= 0xe0a0u && code <= 0xe0a3u)) && nnpad_glyph_style() == 1;
+    return (f->shared || strstr(f->name, "TCExt")) && ((code >= 0xe0e0u && code <= 0xe0e3u) || (code >= 0xe0a0u && code <= 0xe0a3u)) && style == 1;
 }
 static void ps_path(Path *path, int which) {     /* path: the letter icon's outline, replaced (which: 0 A, 1 B, 2 X, 3 Y) */
     if (!path->n) return;
@@ -890,9 +890,21 @@ static void key_cap(Path *cap, Path *label, double cx, double cy, double r, cons
     path_close(cap);
     if (t[0] <= 8) key_sign(label, t[0], cx, cy, r); else key_letters(label, t, cx, cy, r);
 }
+/* For fonts that are pictures (keyfont.c): the text or sign on the key bound to a pad target, and a sign's picture (free it). */
+const char *nnfontll_key_text(int target, char *b) { return key_text(nnpad_kb_vk(target), b); }
+int nnfontll_key_sign(int sign, double cx, double cy, double r, uint8_t **bits, int *w, int *h, int *lo_x, int *hi_y) {
+    Path p;
+    Gray g;
+    memset(&p, 0, sizeof p); memset(&g, 0, sizeof g);
+    key_sign(&p, sign, cx, cy, r);
+    rasterise(&p, &g);
+    free(p.p); free(p.end);
+    *bits = g.bits; *w = g.w; *h = g.h; *lo_x = g.lo_x; *hi_y = g.hi_y;
+    return g.bits != NULL;
+}
 /* path: the icon's outline. Returns 1 and the picture in g when the icon is a key now. */
-static int key_icon(const FontData *f, uint32_t code, const Path *path, Gray *g) {
-    int t = nnpad_glyph_style() == 2 ? key_target(f, code) : -1, n = t >= 16 ? 4 : 1;
+static int key_icon(const FontData *f, uint32_t code, const Path *path, Gray *g, int style) {
+    int t = style == 2 ? key_target(f, code) : -1, n = t >= 16 ? 4 : 1;
     const char *s[4];
     char b[4][8];
     if (t < 0 || !path->n) return 0;
@@ -910,7 +922,7 @@ static int key_icon(const FontData *f, uint32_t code, const Path *path, Gray *g)
     memset(&cap, 0, sizeof cap); memset(&label, 0, sizeof label);
     if (n == 1) key_cap(&cap, &label, cx, cy, r, s[0]);
     else {                                         /* left, up, right, down: as the keys lie on the keyboard */
-        static const double at[4][2] = {{-.72, -.37}, {0, .37}, {.72, -.37}, {0, -.37}};
+        static const double at[4][2] = {{-.66, -.36}, {0, .36}, {.66, -.36}, {0, -.36}};      /* (inside the icon's own box: icon_box) */
         for (int i = 0; i < 4; i++) key_cap(&cap, &label, cx + at[i][0] * r, cy + at[i][1] * r, r * .36, s[i]);
     }
     rasterise(&cap, g);
@@ -925,14 +937,125 @@ static int key_icon(const FontData *f, uint32_t code, const Path *path, Gray *g)
     return 1;
 }
 
+/* g on the picture of the icon's own outline: every style of an icon has the same size and place, so one can take another's in the game's atlas. */
+static void icon_box(const Path *own, Gray *g) {
+    Gray o;
+    rasterise(own, &o);
+    if (!o.bits) return;
+    memset(o.bits, 0, (size_t)o.w * (size_t)o.h);
+    for (int y = 0; g->bits && y < g->h; y++) for (int x = 0; x < g->w; x++) {
+        int ox = x + g->lo_x - o.lo_x, oy = y + o.hi_y - g->hi_y;
+        if (ox >= 0 && oy >= 0 && ox < o.w && oy < o.h) o.bits[oy * o.w + ox] = g->bits[y * g->w + x];
+    }
+    free(g->bits);
+    *g = o;
+}
+static void draw_glyph(FontData *f, uint32_t code, const int32_t *scale, uint32_t flags, int outline, int style, Gray *g) {
+    Path path;
+    int home = synth_home(f, code);
+    memset(&path, 0, sizeof path);
+    glyph_path(f, map_char(f, home ? HOME_LIKE : code), scale, &path);
+    if (home) home_path(&path);
+    if (ps_button(f, code, style)) {
+        Path own = path;
+        memset(&path, 0, sizeof path);
+        for (int i = 0; i < own.n; i++) path_point(&path, own.p[i].x, own.p[i].y);
+        ps_path(&path, (int)(code & 3));
+        rasterise(&path, g);
+        icon_box(&own, g);
+        free(own.p); free(own.end);
+    } else if (key_icon(f, code, &path, g, style)) icon_box(&path, g);
+    else rasterise(&path, g);
+    free(path.p); free(path.end);
+    if (flags & (FLAG_OUTLINED_FILLED | FLAG_OUTLINED_UNFILLED)) outline_effect(g, outline, (flags & FLAG_OUTLINED_UNFILLED) != 0);
+}
+
+/* ---- icons the game keeps
+ * The game draws a glyph once and keeps its picture in an atlas (Tomodachi Life: one 4096 x 4096 R8 texture). When the
+ * player's device changes (controller plugged in or out), the icons in it are found by their pictures and replaced: every
+ * size an icon was drawn in is noted here. A bordered glyph is in the atlas as filled - unfilled / 2. */
+typedef struct { FontData *f; uint32_t code; int32_t scale[4]; int outline; } IconUse;
+static IconUse g_icon_use[256];
+static int g_icon_uses;
+static void icon_note(FontData *f, uint32_t code, const Engine *e) {
+    int outline = e->flags & (FLAG_OUTLINED_FILLED | FLAG_OUTLINED_UNFILLED) ? e->outline : 0;
+    if (key_target(f, code) < 0) return;
+    EnterCriticalSection(&g_lock);
+    int i = 0;
+    while (i < g_icon_uses && !(g_icon_use[i].f == f && g_icon_use[i].code == code && g_icon_use[i].outline == outline && !memcmp(g_icon_use[i].scale, e->scale, sizeof e->scale))) i++;
+    if (i == g_icon_uses && i < 256) {
+        IconUse *u = &g_icon_use[g_icon_uses++];
+        u->f = f; u->code = code; u->outline = outline; memcpy(u->scale, e->scale, sizeof u->scale);
+    }
+    LeaveCriticalSection(&g_lock);
+}
+static uint8_t *icon_picture(const IconUse *u, int style, int *w, int *h) {
+    Gray a, b;
+    memset(&a, 0, sizeof a); memset(&b, 0, sizeof b);
+    draw_glyph(u->f, u->code, u->scale, u->outline ? FLAG_OUTLINED_FILLED : 0, u->outline, style, &a);
+    if (u->outline) {
+        draw_glyph(u->f, u->code, u->scale, FLAG_OUTLINED_UNFILLED, u->outline, style, &b);
+        for (int i = 0; a.bits && b.bits && i < a.w * a.h; i++) a.bits[i] = (uint8_t)(a.bits[i] - b.bits[i] / 2);
+        free(b.bits);
+    }
+    for (int y = 0; a.bits && y < a.h / 2; y++) for (int x = 0; x < a.w; x++) {      /* the atlas has the bottom row first */
+        uint8_t *p = a.bits + y * a.w + x, *q = a.bits + (a.h - 1 - y) * a.w + x, t = *p;
+        *p = *q; *q = t;
+    }
+    *w = a.w; *h = a.h;
+    return a.bits;
+}
+/* One byte a texel, `stride` bytes a row. Returns the number of icons replaced; lo / hi: the rows written. Render thread. */
+int nnfontll_icons_swap(uint8_t *px, size_t stride, int W, int H, int style) {
+    typedef struct { uint8_t *was, *now; int w, h, ax, ay, next; uint64_t key; } Swap;
+    Swap *s = calloc(256 * 2, sizeof *s);
+    int *head = malloc(4096 * sizeof *head), n = 0, done = 0, uses;
+    EnterCriticalSection(&g_lock); uses = g_icon_uses; LeaveCriticalSection(&g_lock);
+    for (int i = 0; head && i < 4096; i++) head[i] = -1;
+    for (int i = 0; s && head && i < uses; i++) for (int k = 0; k < 3; k++) {
+        if (k == style) continue;
+        Swap q;
+        int w2, h2, best = -1;
+        memset(&q, 0, sizeof q);
+        q.was = icon_picture(&g_icon_use[i], k, &q.w, &q.h);
+        q.now = icon_picture(&g_icon_use[i], style, &w2, &h2);
+        if (!q.was || !q.now || w2 != q.w || h2 != q.h || q.w < 8 || !memcmp(q.was, q.now, (size_t)q.w * (size_t)q.h)) { free(q.was); free(q.now); continue; }
+        for (int y = 0; y < q.h; y++) for (int x = 0; x + 8 <= q.w; x++) {      /* the eight texels to look for: the most varied ones */
+            const uint8_t *p = q.was + y * q.w + x;
+            int v = 0;
+            if (!p[0]) continue;
+            for (int j = 1; j < 8; j++) v += p[j] != p[j - 1];
+            if (v > best) { best = v; q.ax = x; q.ay = y; memcpy(&q.key, p, 8); }
+        }
+        unsigned b = (unsigned)(q.key * 0x9E3779B97F4A7C15ULL >> 52);
+        q.next = head[b]; head[b] = n; s[n++] = q;
+    }
+    for (int y = 0; n && y < H; y++) for (int x = 0; x + 8 <= W; x++) {
+        uint8_t *p = px + (size_t)y * stride + x;
+        uint64_t v;
+        memcpy(&v, p, 8);
+        if (!v) { x += 7; continue; }              /* (the texels looked for begin with one that is not 0) */
+        for (int i = head[v * 0x9E3779B97F4A7C15ULL >> 52]; i >= 0; i = s[i].next) {
+            const Swap *q = &s[i];
+            int x0 = x - q->ax, y0 = y - q->ay, same = v == q->key && x0 >= 0 && y0 >= 0 && x0 + q->w <= W && y0 + q->h <= H;
+            for (int r = 0; same && r < q->h; r++) same = !memcmp(px + (size_t)(y0 + r) * stride + x0, q->was + r * q->w, (size_t)q->w);
+            if (!same) continue;
+            for (int r = 0; r < q->h; r++) memcpy(px + (size_t)(y0 + r) * stride + x0, q->now + r * q->w, (size_t)q->w);
+            done++;
+            break;
+        }
+    }
+    for (int i = 0; i < n; i++) { free(s[i].was); free(s[i].now); }
+    free(s); free(head);
+    return done;
+}
+
 /* Builds a glyph map (malloc) for a character; never NULL unless memory runs out. */
 static uint8_t *make_glyphmap(Engine *e, uint32_t code, unsigned type) {
     FontData *f = current(e);
     Gray g;
-    Path path;
     int32_t dx = 0;
     memset(&g, 0, sizeof g);
-    memset(&path, 0, sizeof path);
     if (f) {
         int home = synth_home(f, code);
         uint32_t glyph = map_char(f, home ? HOME_LIKE : code);
@@ -943,13 +1066,8 @@ static uint8_t *make_glyphmap(Engine *e, uint32_t code, unsigned type) {
                                                       f->name, (long)n, (long)f->alt_drawn, (long)f->misses);
         }
         dx = advance_fixed(e, f, glyph);
-        glyph_path(f, glyph, e->scale, &path);
-        if (home) home_path(&path);
-        else if (ps_button(f, code)) ps_path(&path, (int)(code & 3));
-        if (!key_icon(f, code, &path, &g)) rasterise(&path, &g);
-        free(path.p);
-        free(path.end);
-        if (e->flags & (FLAG_OUTLINED_FILLED | FLAG_OUTLINED_UNFILLED)) outline_effect(&g, e->outline, (e->flags & FLAG_OUTLINED_UNFILLED) != 0);
+        draw_glyph(f, code, e->scale, e->flags, e->outline, nnpad_glyph_style(), &g);
+        icon_note(f, code, e);
     }
     size_t size = GLYPH_HEADER + (size_t)g.w * (size_t)g.h + 7;
     uint8_t *map = calloc(1, size + 8);

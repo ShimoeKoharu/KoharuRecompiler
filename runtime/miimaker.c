@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 #include "runtime.h"
 #include "hostrt.h"
 #include "sdklift.h"
@@ -22,6 +23,8 @@ int mii_make_random(Ctx *c, uint8_t *charinfo);    /* nnmore.c */
 int osk_run(const wchar_t *header, const wchar_t *guide, const wchar_t *initial, int max_len, int min_len, int password, wchar_t *out);
 int osk_message(const wchar_t *msg, int question);
 int osk_key(UINT msg, WPARAM w);
+int nnpad_glyph_style(void);                       /* nnpad_sdl.c: 2 = player 1 is on the keyboard */
+const char *nnfontll_key_text(int target, char *b);      /* nnfontll.c: the key bound to a pad target */
 
 enum { B_A = 0, B_B, B_X, B_Y, B_LS, B_RS, B_L, B_R, B_ZL, B_ZR, B_PLUS, B_MINUS, B_LEFT, B_UP, B_RIGHT, B_DOWN };
 #define PARTS "../sysdata/0100000000000802"
@@ -155,6 +158,19 @@ static void thumbs(const Maker *k, int item, Box at, int first) {
         for (int yy = in; yy < s - in; yy++) memcpy(o + (size_t)(y + 4 + yy) * CV_W + x + 4 + in, g_thumb[item].px[i] + yy * s + in, (size_t)(s - 2 * in) * 4);
     }
 }
+/* A button in the hints: its letter, or on the keyboard the key bound to it. */
+static const wchar_t *hint_name(int target, int keys, wchar_t out[12]) {
+    static const wchar_t *const pad[] = {L"A", L"B", L"X", L"Y", L"LS", L"RS", L"L", L"R", L"ZL", L"ZR", L"+", L"-"};
+    static const wchar_t *const sign[] = {L"", L"Enter", L"Space", L"Back", L"Tab", L"Left", L"Up", L"Right", L"Down"};
+    char b[16];
+    const char *k = keys ? nnfontll_key_text(target, b) : NULL;
+    if (!k || !k[0]) return pad[target];
+    if ((unsigned char)k[0] <= 8) return sign[(int)k[0]];
+    int i = 0;
+    for (; k[i] && i < 11; i++) out[i] = (wchar_t)(unsigned char)k[i];
+    out[i] = 0;
+    return out;
+}
 static void draw(const Maker *k) {
     const Page *p = &k_page[k->page];
     wchar_t s[40];
@@ -202,15 +218,24 @@ static void draw(const Maker *k) {
             cv_box(x + v * span / t->max - 13, b.y + 14, 26, 26, 26, on ? C_PINK : C_GREY, on ? C_PINK : C_GREY, 1);
         }
     }
-    static const wchar_t *const bn[BT_N] = {L"Name (X)", L"Random (Y)", L"Cancel", L"Done (+)"};
+    static const wchar_t *const what[BT_N] = {L"Name", L"Random", L"Cancel", L"Done"};
+    const int keys = nnpad_glyph_style() == 2;
+    wchar_t bn[BT_N][40], hint[120], k1[12], k2[12];
+    for (int i = 0; i < BT_N; i++) {
+        static const int8_t t[BT_N] = {B_X, B_Y, -1, B_PLUS};
+        if (t[i] < 0) swprintf(bn[i], 40, L"%ls", what[i]); else swprintf(bn[i], 40, L"%ls (%ls)", what[i], hint_name(t[i], keys, k1));
+    }
     for (int i = 0; i < BT_N; i++) {
         Box b = button_at(i);
         int on = k->item == items(k->page) && k->button == i, main = i == BT_DONE;
         cv_box(b.x, b.y, b.w, b.h, 22, main ? C_PINK : C_PANEL, on ? C_WHITE : main ? C_PINK : C_EDGE, on ? 5 : 1);
         cv_text(28, 1, main ? C_DARK : C_WHITE, b.x, b.y, b.w, b.h, bn[i], CV_CENTER);
     }
-    cv_text(20, 0, C_GREY, 720, 984, 500, 32, L"L / R  page      ZL / ZR  turn the head", CV_CENTER);
-    cv_text(20, 0, C_GREY, 720, 1016, 500, 32, L"Arrows  choose      A  next", CV_CENTER);
+    wchar_t k3[12], k4[12];
+    swprintf(hint, 120, L"%ls / %ls  page      %ls / %ls  turn the head", hint_name(B_L, keys, k1), hint_name(B_R, keys, k2), hint_name(B_ZL, keys, k3), hint_name(B_ZR, keys, k4));
+    cv_text(20, 0, C_GREY, 720, 984, 500, 32, hint, CV_CENTER);
+    swprintf(hint, 120, L"Arrows  choose      %ls  next", hint_name(B_A, keys, k1));
+    cv_text(20, 0, C_GREY, 720, 1016, 500, 32, hint, CV_CENTER);
     cv_show();
 }
 
