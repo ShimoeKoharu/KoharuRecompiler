@@ -3268,6 +3268,7 @@ static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uin
     uint64_t wm_off = 0;
     for (int attempt = 0; ; attempt++) {           /* a copy-back in here (cb_sync) frees the CBs chosen before it: everything is then chosen again */
         uint32_t epoch = g_cb_epoch;
+        LONG64 wraps = R.ring_wraps;              /* (a ring wrap as in draw_prepare: once more) */
         nbuf = 0;
         memset(wcb, 0xff, sizeof wcb);
         for (unsigned n = 0; n < 18; n++) {
@@ -3292,7 +3293,7 @@ static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uin
             b->buf = c->buf; b->off = r.addr - c->addr; b->size = r.size; wcb[k] = (int16_t)(c - g_cb);
         }
         if (v->ssbo_w) { static const uint32_t zero[4]; wm_off = ring_raw(zero, 16); }
-        if (epoch == g_cb_epoch) break;
+        if (epoch == g_cb_epoch && (wraps == R.ring_wraps || attempt == 3)) break;
         if (attempt == 3) vkd_fail("compute program #%d: its buffers cannot be bound without a copy-back in between", p->serial);
     }
     nvn_front_ccmp_dispatch(R.ubo[5], R.ssbo[5], v->ssbo_w, st->code, st->code_len, gx, gy, gz);      /* SSBU_COMPUTE_CMP */
@@ -3422,6 +3423,13 @@ static void flk_log_draw(void) {
     printf("%c", 10);
 }
 static int g_tu_count, g_tu_indexed;                /* the draw's vertices, for tu_draw */
+/* The index range of the draw being prepared (size 0: none) and where the GPU reads it. It was asked for before draw_prepare,
+ * whose texture uploads may wrap the ring: a range kept from earlier (ring_put) was then written over by those texels, and the
+ * draw was missing or drawn wrong for one frame (Tomodachi Life makes the ground's nine textures anew every few frames: the
+ * grass or the sea blinked white, at random). Everything a draw reads from the ring is asked for after its textures, and
+ * once more when the ring wrapped in between. */
+static struct { uint64_t addr, size, align; } g_ib_rq;
+static BufRef g_ib;
 static int draw_prepare(unsigned prim) {
     if (g_vk_exiting || vk_nodraw()) return 0;
     if (g_flk_log) flk_log_draw();
@@ -3486,10 +3494,17 @@ static int draw_prepare(unsigned prim) {
         g_cc_used = 0;
     }
     DPROF(1);
-    /* 2. buffers: every range the draw reads, into the ring (may wrap the ring = submit) */
+    /* 2. buffers: every range the draw reads, into the ring (may wrap the ring = submit: then all of them again) */
     static BufRef bufs[80];
-    int nbuf = 0;
+    int nbuf, from_cb;
     uint64_t sal = V.props.limits.minStorageBufferOffsetAlignment ? V.props.limits.minStorageBufferOffsetAlignment : 1;
+    uint64_t voff[16];
+    VkBuffer vbufs[16];
+    LONG64 wraps;
+    int again = 0;
+    do {
+    wraps = R.ring_wraps; nbuf = from_cb = 0;
+    if (g_ib_rq.size) buf_ref(g_ib_rq.addr, g_ib_rq.size, g_ib_rq.align, &g_ib);
     for (int s = 0; s < (fs ? 2 : 1); s++) {
         VStage *v = s ? fs : vs;
         Stage *st = &R.prog[s]->st[s];
@@ -3510,10 +3525,7 @@ static int draw_prepare(unsigned prim) {
         }
     }
     /* vertex streams: only the ones an attribute names (a stale binding of another mesh is not read, and is not copied) */
-    uint64_t voff[16];
-    VkBuffer vbufs[16];
     uint32_t streams = 0;
-    int from_cb = 0;
     for (int i = 0; i < 16 && i < R.nattr; i++) if (R.vattr[i] & 0xff) streams |= 1u << ((R.vattr[i] >> 8) & 31);
     for (int i = 0; i < 16; i++) {
         BufRef b;
@@ -3522,6 +3534,7 @@ static int draw_prepare(unsigned prim) {
         from_cb |= buf_ref(R.vbuf[i].addr, R.vbuf[i].size, 1, &b);
         voff[i] = b.off; vbufs[i] = b.buf;
     }
+    } while (wraps != R.ring_wraps && ++again < 4);
     if (nvn_front_draw_tag()) { memcpy(g_dt_voff, voff, sizeof g_dt_voff); memcpy(g_dt_vb, vbufs, sizeof g_dt_vb); }      /* round 17, test (SSBU_DRAWTAG) */
     R.cb_draws += from_cb;
     DPROF(2);
@@ -4322,7 +4335,7 @@ static void exec(const Cmd *m, int depth) {
         break;
     }
     case OP_DRAW_ARRAYS:
-        g_tu_count = (int)a[2]; g_tu_indexed = 0;
+        g_tu_count = (int)a[2]; g_tu_indexed = 0; g_ib_rq.size = 0;
         { LONG64 t0 = tk(); int ok = draw_prepare((unsigned)a[0]); g_tm[8] += tk() - t0; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 0, NULL); } if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
         if (D.has_ckpt) ckpt_mark(0, (unsigned)a[0], (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], 0, 0);
         vkCmdDraw(R.cmd, (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], (uint32_t)a[3]);
@@ -4333,11 +4346,10 @@ static void exec(const Cmd *m, int depth) {
         int count = (int)a[2];
         if (count <= 0 || !a[3]) { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), 0, m, 0, NULL); R.frame_skipped++; nvn_front_count(1, 1); break; }
         if (t == 0 && !D.has_iu8) { nvn_vk_missing("8-bit indices on a GPU without VK_EXT_index_type_uint8"); break; }
-        BufRef ib;
-        buf_ref(a[3], (uint64_t)count << t, (uint64_t)1 << t, &ib);    /* before the draw is prepared: a ring wrap submits */
+        g_ib_rq.addr = a[3]; g_ib_rq.size = (uint64_t)count << t; g_ib_rq.align = (uint64_t)1 << t;      /* (draw_prepare asks for it: see there) */
         g_tu_count = count; g_tu_indexed = 1;
-        { LONG64 t0 = tk(); int ok = draw_prepare((unsigned)a[0]); g_tm[8] += tk() - t0; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 1, &ib); } if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
-        vkCmdBindIndexBuffer(R.cmd, ib.buf, ib.off, t == 0 ? VK_INDEX_TYPE_UINT8_EXT : t == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+        { LONG64 t0 = tk(); int ok = draw_prepare((unsigned)a[0]); g_tm[8] += tk() - t0; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 1, &g_ib); } if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
+        vkCmdBindIndexBuffer(R.cmd, g_ib.buf, g_ib.off, t == 0 ? VK_INDEX_TYPE_UINT8_EXT : t == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
         if (D.has_ckpt) ckpt_mark(1, (unsigned)a[0], (uint32_t)count, (uint32_t)a[6], 0, (int32_t)a[4], t);
         vkCmdDrawIndexed(R.cmd, (uint32_t)count, (uint32_t)a[6], 0, (int32_t)a[4], (uint32_t)a[5]);
         R.frame_draws++; g_cmd_draws++; nvn_front_count(0, 1);
@@ -5352,6 +5364,7 @@ static void vkd_init(void) {
         VKC(vkCreateFence(V.device, &fi, NULL, &R.slot[i].fence));
     }
     R.ring_size = 256ull << 20;
+    if (getenv("SSBU_VK_RING_MB") && atoi(getenv("SSBU_VK_RING_MB")) >= 48) R.ring_size = (uint64_t)atoi(getenv("SSBU_VK_RING_MB")) << 20;      /* TEST: a smaller ring wraps more often */
     R.ring = vbuf_new(R.ring_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &R.ring_mem);      /* TRANSFER_DST: cb_assemble */
     R.zero = vbuf_new(65536 + 64, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &R.zero_mem);
     memset(R.zero_mem.map, 0, 65536 + 64);

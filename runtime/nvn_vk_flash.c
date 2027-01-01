@@ -9,7 +9,8 @@
  * screen, the layout the window texture was in before the present blit (0 = never written: undefined content), the
  * list of the passes (size, format, window texture or not, draws in it) and the 16x9 brightness map.
  * SSBU_VK_FLASHLOG=0 off; =2 also reports every jump to near white that does NOT come back within 3 frames (a scene
- * change to a white screen is the game's own; for diagnosis). Default 1. Nothing here changes what is drawn. */
+ * change to a white screen is the game's own;  for diagnosis). =3 also reports blinks: a part of the
+ * picture that is different for 1 or 2 frames. Default 1. Nothing here changes what is drawn. */
 #define FL_W 16
 #define FL_H 9
 #define FL_RING 8
@@ -18,7 +19,7 @@
 typedef struct {
     LONG64 frame; int valid, draws, clears, npass, uploads, dlinks, holds, pipes, mods, images, fight, extra, layout, srgb, nowin, skipped;
     struct { unsigned short w, h, fmt, draws; unsigned char win, ncol, depth; } pass[FL_PASSES];
-    unsigned char lum[FL_W * FL_H]; int mean, white;
+    unsigned char lum[FL_W * FL_H]; int mean, white, wraps;
 } FlFrame;
 static struct {
     int on, made, n, reports, hn;
@@ -26,8 +27,8 @@ static struct {
     FlFrame ring[FL_RING];                      /* by present number % FL_RING: waiting for its pixels */
     FlFrame hist[FL_HIST];                      /* the last frames analysed, oldest first */
     FlFrame cur;                                /* the frame being drawn */
-    LONG64 up0, dl0, hold0, pipe0, mod0, img0, extra0;
-    LONG64 jumps, flashes;
+    LONG64 wrap0, up0, dl0, hold0, pipe0, mod0, img0, extra0;
+    LONG64 jumps, flashes, blinks;
 } g_fl = {.on = -1};
 
 static int fl_on(void) { if (g_fl.on < 0) { const char *e = getenv("SSBU_VK_FLASHLOG"); g_fl.on = e ? atoi(e) : 1; } return g_fl.on; }
@@ -89,6 +90,20 @@ static void fl_analyse(FlFrame *f, const uint8_t *px) {
         for (int i = base + 1; i < last; i++) all &= fl_bright(&g_fl.hist[i], &g_fl.hist[base]);
         if (all && g_fl.hist[last].mean <= g_fl.hist[base].mean + 30) { g_fl.flashes++; fl_report(base + 1, k, 1); break; }
     }
+    /* =3: a part of the picture that changes for 1 or 2 frames and is then as it was (the sea or the ground drawn wrong for a frame) */
+    for (int k = 1; k <= 2 && g_fl.on >= 3 && last - k - 1 >= 0; k++) {
+        const FlFrame *a = &g_fl.hist[last - k - 1], *c = &g_fl.hist[last - k], *b = &g_fl.hist[last];
+        int cells = 0;
+        for (int i = 0; i < FL_W * FL_H; i++) cells += abs(a->lum[i] - b->lum[i]) <= 3 && abs(c->lum[i] - a->lum[i]) >= 14 && (k == 1 || abs(g_fl.hist[last - 1].lum[i] - a->lum[i]) >= 14);
+        if (cells < 14) continue;
+        g_fl.blinks++;
+        if (g_fl.blinks <= 40) {
+            printf("nvn_vk_flash: BLINK at frame %lld: %d of 144 cells for %d frame(s)\n", (long long)c->frame, cells, k);
+            printf("    the stream ring wrapped %lld time(s) in the frame before, %lld in it\n", (long long)a->wraps, (long long)c->wraps);
+            fl_print(stdout, a, "before"); fl_print(stdout, c, "BLINK "); fl_print(stdout, b, "after "); fflush(stdout);
+        }
+        break;
+    }
     if (g_fl.on >= 2 && g_fl.hn >= 5 && fl_bright(&g_fl.hist[last - 3], &g_fl.hist[last - 4]) && fl_bright(&g_fl.hist[last - 2], &g_fl.hist[last - 4]) && fl_bright(&g_fl.hist[last - 1], &g_fl.hist[last - 4]) && fl_bright(&g_fl.hist[last], &g_fl.hist[last - 4])
         && !(last >= 5 && fl_bright(&g_fl.hist[last - 4], &g_fl.hist[last - 5]))) { g_fl.jumps++; fl_report(last - 3, 4, 0); }
 }
@@ -115,7 +130,7 @@ static void fl_capture(VTex *vt, const int *s4, LONG64 frame, int layout_before)
         LONG64 holds = 0;
         for (int i = 0; i < H_N; i++) holds += g_hold_n[i];
         FlFrame *c = &g_fl.cur;
-        c->frame = frame; c->valid = 1; c->draws = (int)R.frame_draws; c->clears = (int)R.frame_clears; c->skipped = (int)R.frame_skipped; c->fight = g_in_fight;
+        c->frame = frame; c->valid = 1; c->wraps = (int)(R.ring_wraps - g_fl.wrap0); g_fl.wrap0 = R.ring_wraps; c->draws = (int)R.frame_draws; c->clears = (int)R.frame_clears; c->skipped = (int)R.frame_skipped; c->fight = g_in_fight;
         c->uploads = (int)(R.uploads - g_fl.up0); c->dlinks = (int)(g_gpl_dlink - g_fl.dl0); c->holds = (int)(holds - g_fl.hold0); c->pipes = (int)(R.pipelines - g_fl.pipe0); c->mods = (int)(R.modules - g_fl.mod0); c->images = (int)(R.images - g_fl.img0);
         c->extra = (int)(g_ovl_presents - g_fl.extra0);
         c->layout = layout_before; c->nowin = vt == NULL; c->srgb = vt && (vt->fmt == VK_FORMAT_R8G8B8A8_SRGB || vt->fmt == VK_FORMAT_B8G8R8A8_SRGB);
@@ -147,7 +162,7 @@ static void fl_capture(VTex *vt, const int *s4, LONG64 frame, int layout_before)
 }
 static void fl_shutdown(void) {
     if (!g_fl.made) return;
-    printf("nvn_vk_flash: %lld presented frames looked at, %lld WHITE FLASHES (1-3 frames near white and back), %lld jumps that stayed (counted only with SSBU_VK_FLASHLOG=2)\n", (long long)g_fl.n, (long long)g_fl.flashes, (long long)g_fl.jumps);
+    printf("nvn_vk_flash: %lld presented frames looked at, %lld WHITE FLASHES (1-3 frames near white and back), %lld jumps that stayed (counted only with SSBU_VK_FLASHLOG=2), %lld blinks (=3)\n", (long long)g_fl.n, (long long)g_fl.flashes, (long long)g_fl.jumps, (long long)g_fl.blinks);
     for (int i = 0; i < FL_RING; i++) { vkDestroyBuffer(V.device, g_fl.buf[i], NULL); vmem_free(g_fl.bmem[i]); }
     vkDestroyImage(V.device, g_fl.img, NULL); vmem_free(g_fl.imem);
     g_fl.made = 0;
