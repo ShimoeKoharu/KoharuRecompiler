@@ -364,7 +364,7 @@ static const char *window_title(void) {                 /* KOHARU_GAME_NAME: the
     static char t[96];
     const char *set = getenv("SSBU_TITLE"), *game = getenv("KOHARU_GAME_NAME");
     if (set) return set;
-    snprintf(t, sizeof t, "%.80s (native)", game && game[0] ? game : "Tomodachi Life: Living the Dream");
+    snprintf(t, sizeof t, "Koharu: %.80s", game && game[0] ? game : "Tomodachi Life: Living the Dream");
     return t;
 }
 static char g_title_note[72];                       /* after the frame counter in the title (net_relay.c: the Local Play room code) */

@@ -52,6 +52,25 @@ def read_state(build):
     return state
 
 
+def named_program(work, g):
+    """The game's program under the name "Koharu: <game>". Discord shows a game by its program's file name: this was
+    "tomodachi_native" for every game. A second name of the same file (a copy where the disk has no hard links), made
+    again after a build; the program itself when neither can be made."""
+    exe, named = os.path.join(work, 'tomodachi_native'), os.path.join(work, 'Koharu: ' + g.name.replace('/', '-'))
+    try:
+        if os.path.exists(named):
+            if os.path.samefile(exe, named):
+                return named
+            os.remove(named)
+        try:
+            os.link(exe, named)
+        except OSError:
+            shutil.copy2(exe, named)
+        return named
+    except OSError:
+        return exe
+
+
 def main_linux(a, g):
     build = os.path.abspath(a.build or g.build_dir(True))
     work = os.path.join(build, 'work')
@@ -78,8 +97,10 @@ def main_linux(a, g):
         env[k] = v
     os.makedirs(env['SSBU_USERDATA'], exist_ok=True)
     refresh_mods(build, env)
-    cmd = [os.path.join(work, 'tomodachi_native'), os.path.join(build, 'binaries', state.get('game_version', '1.0.0'), 'main.elf'), str(a.seconds)]
-    return subprocess.run(cmd, cwd=work, env=env).returncode
+    cmd = [named_program(work, g), os.path.join(build, 'binaries', state.get('game_version', '1.0.0'), 'main.elf'), str(a.seconds)]
+    sys.stdout.flush()
+    os.chdir(work)
+    os.execve(cmd[0], cmd, env)                # in this program's place: Discord took a waiting run.py for the game
 
 
 def main():

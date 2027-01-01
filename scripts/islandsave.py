@@ -115,7 +115,7 @@ def game_running():
     if LINUX:
         for p in os.listdir('/proc'):
             try:
-                if p.isdigit() and os.path.basename(os.readlink('/proc/%s/exe' % p)).startswith('tomodachi_native'):
+                if p.isdigit() and os.path.basename(os.readlink('/proc/%s/exe' % p)).startswith(('tomodachi_native', 'Koharu: ')):
                     return True
             except OSError:
                 pass

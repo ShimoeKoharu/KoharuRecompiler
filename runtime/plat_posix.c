@@ -1765,7 +1765,11 @@ static int dl_image_of(void *m, const char **path, uintptr_t *base) {
 #endif
 DWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD n) {
     char b[PATH_MAX] = "";
-    if (!m || m == dlopen(NULL, RTLD_NOW)) { ssize_t k = self_exe_path(b, sizeof b - 1); if (k < 0) k = 0; b[k] = 0; }
+    if (!m || m == dlopen(NULL, RTLD_NOW)) { ssize_t k = self_exe_path(b, sizeof b - 1); if (k < 0) k = 0; b[k] = 0;
+        /* scripts/run.py starts a second name of this file, "Koharu: <game>" (what Discord shows). Here it keeps its own name:
+         * the prepared shaders and logs are kept by it, and it tells a player's copy from a test's. */
+        char *s = strrchr(b, '/');
+        if (s && !strncmp(s + 1, "Koharu: ", 8)) snprintf(s + 1, sizeof b - (size_t)(s + 1 - b), "tomodachi_native"); }
 #if defined(__APPLE__) || defined(__ANDROID__)
     else { const char *path; uintptr_t base; if (PLAT_IMAGE_OF(m, &path, &base)) snprintf(b, sizeof b, "%s", path); }
 #else
