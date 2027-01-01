@@ -24,7 +24,7 @@ def main():
     for name in sorted(n for n in nsp.files if n.endswith('.nca')):
         try:
             nca = AnyNca(nsp, name)
-        except Exception as e:
+        except (Exception, SystemExit) as e:      # (SystemExit: a missing key, romfs_extract.require_key)
             print('skip %s: %s' % (name, e)); continue
         if nca.header[0x205] != 2:                      # content type: 0 Program, 1 Meta, 2 Control, ...
             continue

@@ -68,6 +68,7 @@ static SRWLOCK g_vsync_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE g_vsync_cv = CONDITION_VARIABLE_INIT;
 static LONG64 g_latch;                       /* refresh at which the last queued frame is shown */
 static volatile LONG g_latch_pending;        /* a frame was queued and nobody has waited for its refresh yet */
+static volatile LONG g_refresh_mhz;              /* the monitor's refresh rate as the system says it, 1/1000 Hz; 0: not known */
 static volatile LONG64 g_tick_at[16];        /* L1: QPC time at which tick n was published (index n & 15) */
 static int old_pacing(void) {
     if (g_old_pacing < 0) { const char *e = getenv("SSBU_OLD_PACING"); g_old_pacing = e && atoi(e) != 0; g_clockstat = getenv("SSBU_CLOCKSTAT") && atoi(getenv("SSBU_CLOCKSTAT")) != 0; }
@@ -677,6 +678,10 @@ float display_screen_aspect(void) {
     return g_hwnd && SDL_GetDisplayBounds(SDL_GetDisplayForWindow((SDL_Window *)g_hwnd), &r) && r.h > 0 ? (float)r.w / (float)r.h : 0.0f;
 }
 static void window_mode_service(SDL_Window *w) {
+    {   static int at = -2, to;                          /* TEST, TOMO_MODE_AT=<frame>:<mode>: that window mode from that frame on, as the settings menu asks for it */
+        if (at == -2) { const char *e = getenv("TOMO_MODE_AT"); at = -1; if (e) sscanf(e, "%d:%d", &at, &to); }
+        if (at >= 0 && g_frames >= at) { at = -1; display_set_window_mode(to); }
+    }
     LONG m = InterlockedExchange(&g_mode_req, -1);
     if (m >= 0) {
         if (m == 2) { SDL_SetWindowFullscreenMode(w, NULL); SDL_SetWindowFullscreen(w, true); }      /* NULL: the desktop's mode, no mode change */
@@ -743,6 +748,9 @@ static DWORD WINAPI window_thread(LPVOID arg) {
         plat_window_service();
         window_mode_service(w);
         menu_sdl_service();
+        {   static DWORD asked;                          /* the monitor the window is on: frame generation makes a picture for each of its refreshes */
+            if (!asked || GetTickCount() - asked > 1000) { const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(w)); asked = GetTickCount(); g_refresh_mhz = dm && dm->refresh_rate > 0 ? (LONG)(dm->refresh_rate * 1000.0f + 0.5f) : 0; }
+        }
         {   static int hidden;                        /* the arrow over the window while the hand follows the mouse */
             int hide = GetTickCount() - (DWORD)g_mouse_hand_tick < 300;
             if (hide != hidden) { hidden = hide; if (hide) SDL_HideCursor(); else SDL_ShowCursor(); }
@@ -751,6 +759,34 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     return 0;
 }
 #endif
+/* Frame generation (nvn_vk_post.c): asks for a picture at every refresh of the monitor. Windows: the measured vblanks; Linux
+ * tells us no vblank, only the rate: our own clock at that rate. */
+double display_fg_now(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (double)t.QuadPart / (double)g_freq.QuadPart; }
+double display_refresh_hz(void) {
+    static double forced = -1; if (forced < 0) { const char *e = getenv("TOMO_REFRESH"); forced = e ? atof(e) : 0; }      /* TEST: the rate to believe */
+    if (forced > 0) return forced;
+    if (g_vb_state == 2 && g_vb_period > 0) return (double)g_freq.QuadPart / g_vb_period;
+    return g_refresh_mhz / 1000.0;
+}
+int nvn_vk_fg_wanted(void); void nvn_vk_fg_queued(void); void nvn_front_post_fg(void);
+static DWORD WINAPI fg_thread(LPVOID arg) {
+    LARGE_INTEGER now; LONG64 next = 0; (void)arg;
+    HANDLE timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002, TIMER_ALL_ACCESS);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    for (;;) {
+        double hz = gfx_frame_generation() ? display_refresh_hz() : 0;
+        if (hz < 66.0) { Sleep(100); next = 0; continue; }
+        LONG64 period = (LONG64)((double)g_freq.QuadPart / hz);
+        QueryPerformanceCounter(&now);
+        if (!next || now.QuadPart > next + 4 * period) next = now.QuadPart;
+        if (g_vb_state == 2) {                         /* half a millisecond after the vblank: the whole refresh to make the picture of the next one */
+            AcquireSRWLockShared(&g_vb_lock); LONG64 vq = g_vb_qpc; ReleaseSRWLockShared(&g_vb_lock);
+            next = vq + ((now.QuadPart - vq) / period + 1) * period + g_freq.QuadPart / 2000;
+        } else next += period;
+        precise_wait_until(next, timer);
+        if (nvn_vk_fg_wanted()) { nvn_vk_fg_queued(); nvn_front_post_fg(); }
+    }
+}
 /* Signals the guest's vsync event 60 times per second. */
 static DWORD WINAPI vsync_thread(LPVOID arg) {
     (void)arg;
@@ -888,6 +924,7 @@ void display_init(void) {
     speed_init();
     if (!g_lockstep && !old_pacing()) CreateThread(NULL, 0, vblank_thread, NULL, 0, NULL);      /* session 14: the display's vblanks, timed */
     if (!g_lockstep) CreateThread(NULL, 0, vsync_thread, NULL, 0, NULL);
+    if (!g_lockstep && !old_pacing()) CreateThread(NULL, 0, fg_thread, NULL, 0, NULL);
     { void nvn_vk_selftest_hook(void); nvn_vk_selftest_hook(); }      /* nvn_vk.c: SSBU_RENDERER=vk SSBU_VK_SELFTEST=<frames>, then exit (plan\phases\V1_vulkan.md, M1) */
 }
 

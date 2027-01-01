@@ -39,7 +39,7 @@ typedef struct {
     char ignore[16][40]; int nignore;   /* [general] ignore = <GUID>: devices that are never used */
     int kb_player;                      /* -2 auto, -1 none, 0..7 */
     int kb_vk[24][KB_KEYS];            /* up to KB_KEYS keys a target ("A = ENTER, SPACE"); 0 = none */
-    int kb_scheme;                      /* [keyboard] scheme = pc seen (else old single-key defaults are upgraded) */
+    int kb_scheme;                      /* [keyboard] scheme = pc (1: before the sticks' presses had keys) / pc2 seen (else old single-key defaults are upgraded) */
     int gc_pro;                         /* [general] gamecube_style = pro: GameCube controllers reach the game as Pro Controllers (default: native) */
 } Cfg;
 typedef struct {
@@ -60,9 +60,10 @@ static const char *const g_kbn[24] = {"A", "B", "X", "Y", "STICK_L", "STICK_R", 
 /* The keyboard as a PC player expects it (2026-10-31, the user: "keyboard and mouse controls ... aren't good at all"): the
  * hand on W A S D and the arrows, confirm on Enter / Space, back on Esc / Backspace / B, the X and Y letters (and M menu,
  * R residents) for the buttons the game's prompts show, Q / E tabs, Z / C the triggers, = and - the + and - buttons, the
- * camera on I J K L, the d-pad on the number pad. The mouse is nnhid.c's. */
+ * camera on I J K L, the d-pad on the number pad, F the right stick
+ * pressed in (the Mii editor's "Face forwards"), G the left one. The mouse is nnhid.c's. */
 static const int g_kb_default[24][KB_KEYS] = {
-    {VK_RETURN, VK_SPACE}, {VK_ESCAPE, VK_BACK, 'B'}, {'X', 'M'}, {'Y', 'R'}, {0}, {0}, {'Q'}, {'E'}, {'Z'}, {'C'},
+    {VK_RETURN, VK_SPACE}, {VK_ESCAPE, VK_BACK, 'B'}, {'X', 'M'}, {'Y', 'R'}, {'G'}, {'F'}, {'Q'}, {'E'}, {'Z'}, {'C'},
     {VK_OEM_PLUS, VK_ADD}, {VK_OEM_MINUS, VK_SUBTRACT}, {VK_NUMPAD4}, {VK_NUMPAD8}, {VK_NUMPAD6}, {VK_NUMPAD2},
     {'A', VK_LEFT}, {'W', VK_UP}, {'D', VK_RIGHT}, {'S', VK_DOWN}, {'J'}, {'I'}, {'L'}, {'K'}};
 /* The single keys of earlier versions (the default file wrote RSTICK_* = none, the settings menu F T H G): a [keyboard]
@@ -244,7 +245,7 @@ static void cfg_parse(Cfg *c, char *text) {
             if (!_stricmp(val, "none")) c->pnone[p] = 1; else if (_stricmp(val, "auto")) snprintf(c->pguid[p], sizeof c->pguid[0], "%s", val);
         } else if (sect == 3) {
             if (!_stricmp(key, "player")) c->kb_player = !_stricmp(val, "auto") ? -2 : !_stricmp(val, "none") ? -1 : atoi(val) >= 1 && atoi(val) <= 8 ? atoi(val) - 1 : -2;
-            else if (!_stricmp(key, "scheme")) c->kb_scheme = 1;
+            else if (!_stricmp(key, "scheme")) c->kb_scheme = !_stricmp(val, "pc") ? 1 : 2;
             else for (int i = 0; i < 24; i++) if (!_stricmp(key, g_kbn[i])) {          /* one key or several: "A = ENTER, SPACE" */
                 memset(c->kb_vk[i], 0, sizeof c->kb_vk[i]);
                 char *q = val;
@@ -302,6 +303,10 @@ static void cfg_load(int first) {                 /* lock held */
         int old = 1;
         for (int i = 0; i < 24; i++) old &= (n.kb_vk[i][0] == g_kb_old[i] || (i >= 20 && !n.kb_vk[i][0])) && !n.kb_vk[i][1];
         if (old) memcpy(n.kb_vk, g_kb_default, sizeof n.kb_vk);
+    } else if (n.kb_scheme == 1 && !n.kb_vk[4][0] && !n.kb_vk[5][0]) {      /* written before F and G pressed the sticks in: they do now, unless used */
+        int used = 0;
+        for (int i = 0; i < 24; i++) for (int k = 0; k < KB_KEYS; k++) used |= n.kb_vk[i][k] == 'F' || n.kb_vk[i][k] == 'G';
+        if (!used) { n.kb_vk[4][0] = 'G'; n.kb_vk[5][0] = 'F'; }
     }
     strcpy(n.path, g_cfg.path);
     n.mtime = mt;
@@ -1398,7 +1403,7 @@ int nnpad_kb_player_cfg(void) { nnpad_kb_vk(0); return g_cfg.kb_player; }      /
 static void kb_write(void) {                          /* lock held */
     char body[2048], nm[16];
     int o = snprintf(body, sizeof body, "; written by the settings menu (F1); key names: a letter or digit, LEFT UP RIGHT DOWN ENTER BACKSPACE SPACE TAB ESC SHIFT CTRL ALT = - NUM+ NUM- PAGEUP PAGEDOWN F1..F12 NUM0..NUM9, 0x.. or none; several keys with commas\r\n");
-    o += snprintf(body + o, sizeof body - (size_t)o, "player = %s\r\nscheme = pc\r\n", g_cfg.kb_player == -2 ? "auto" : g_cfg.kb_player == -1 ? "none" : (snprintf(nm, sizeof nm, "%d", g_cfg.kb_player + 1), nm));
+    o += snprintf(body + o, sizeof body - (size_t)o, "player = %s\r\nscheme = pc2\r\n", g_cfg.kb_player == -2 ? "auto" : g_cfg.kb_player == -1 ? "none" : (snprintf(nm, sizeof nm, "%d", g_cfg.kb_player + 1), nm));
     for (int i = 0; i < 24 && o < (int)sizeof body - 96; i++) {
         o += snprintf(body + o, sizeof body - (size_t)o, "%s = ", g_kbn[i]);
         int any = 0;
@@ -1455,16 +1460,19 @@ const char *nnpad_config_path(void) { nnpad_kb_vk(0); return g_cfg.path; }
  * memory copy is changed together with the file; the 1 s reload then finds nothing new). */
 static const char *const g_type_label[NTYPE] = {"Xbox", "PlayStation", "Switch", "GameCube", "other pad", "joystick (no SDL mapping)"};
 /* nnfontll.c / menu.cpp: the button icons to show. 1 = PlayStation (cross, circle, square, triangle) when player 1 is a
- * PlayStation pad, else 0 = the letters (Nintendo; an Xbox pad maps by its letters, so they match too). */
+ * PlayStation pad; 2 = the keyboard's keys when player 1 has no pad; else 0 = the letters (Nintendo; an Xbox pad maps by
+ * its letters, so they match too). */
 static Dev *dev_at(int index);
 int nnpad_glyph_style(void) {
     int style = 0;
-    static int force = -2;                         /* TOMO_GLYPHS=ps | letters (TEST) */
-    if (force == -2) { const char *e = getenv("TOMO_GLYPHS"); force = e ? !_stricmp(e, "ps") : -1; }
+    static int force = -2;                         /* TOMO_GLYPHS=ps | keys | letters (TEST) */
+    if (force == -2) { const char *e = getenv("TOMO_GLYPHS"); force = e ? !_stricmp(e, "ps") ? 1 : !_stricmp(e, "keys") ? 2 : 0 : -1; }
     if (force >= 0) return force;
     if (!g_sdl_ok) return 0;
     lock();
-    for (int i = 0; i < MAXDEV; i++) { const Dev *d = dev_at(i); if (d && d->slot == 0) { style = dev_type(d) == 1; break; } }
+    int pad = 0;
+    for (int i = 0; i < MAXDEV; i++) { const Dev *d = dev_at(i); if (d && d->slot == 0) { pad = 1; style = dev_type(d) == 1; break; } }
+    if (!pad && (g_kb_slot == 0 || (g_kb_slot == -3 && (g_cfg.kb_player == -2 || g_cfg.kb_player == 0)))) style = 2;      /* player 1 has no pad: the keyboard is (-3: not asked yet) */
     unlock();
     return style;
 }

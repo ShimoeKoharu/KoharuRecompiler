@@ -8381,7 +8381,7 @@ int nvn_renderer_is_vk(void) {                     /* boot.c --renderer (the ins
     const char *e = getenv("SSBU_RENDERER");
     if (e && e[0]) return !strcmp(e, "vk");
     const int r = gfx_options()->renderer;
-    return r == 2 ? !gpu_has_nvidia() : !r;
+    return r == 2 ? gfx_upscaler() >= 2 || !gpu_has_nvidia() : !r;      /* (the upscalers that use several pictures, DLSS too, are Vulkan's) */
 }
 /* hostrt.c, after the crash report: a crash inside the graphics driver in the game's first seconds, with renderer = auto: the next
  * start uses the other renderer. Not onto OpenGL on an AMD card: that is what crashed in 1.0.0 (issues #23, #24). */
@@ -8412,7 +8412,7 @@ void nvn_gl_start(void *hwnd) {
         if (!g_vk) { printf("nvn: the OpenGL renderer is not part of the Linux build: Vulkan instead\n"); g_vk = 1; }
 #endif
         g_rb = g_vk ? &rb_vk : &rb_gl;
-        printf("nvn: renderer: %s (%s)\n", g_vk ? "Vulkan (nvn_vk.c)" : "OpenGL (nvn_gl.c)", e && e[0] ? "SSBU_RENDERER" : gfx_options()->renderer == 2 ? "auto: OpenGL on NVIDIA, Vulkan on other cards" : "graphics.ini");
+        printf("nvn: renderer: %s (%s)\n", g_vk ? "Vulkan (nvn_vk.c)" : "OpenGL (nvn_gl.c)", e && e[0] ? "SSBU_RENDERER" : gfx_options()->renderer == 2 ? gfx_upscaler() >= 2 ? "auto: the chosen upscaler needs Vulkan" : "auto: OpenGL on NVIDIA, Vulkan on other cards" : "graphics.ini");
     }
     InitializeCriticalSection(&g_job_lock);
     InitializeCriticalSection(&g_dead_lock);
@@ -9448,6 +9448,8 @@ void nvn_front_post_present_flush(void) {
 #endif
     if (g_vk) gl_post(nvn_vk_present_flush_job, NULL, 0);
 }
+void nvn_vk_fg_job(void *arg);                          /* nvn_vk_post.c */
+void nvn_front_post_fg(void) { if (g_vk) gl_post(nvn_vk_fg_job, NULL, 0); }
 /* osk.c, the on-screen keyboard: drawn by the Vulkan renderer only (the OpenGL path keeps the old text dialog) */
 void nvn_vk_osk_redraw_job(void *arg);                 /* nvn_vk_draw.c */
 long long nvn_vk_presents(void);                       /* nvn_vk_draw.c */
@@ -9966,6 +9968,7 @@ static void job_read_texels(void *arg) {
                 else if (t->rw && !is3d) rs_get(t, level, 0, 0, L.lvl_w[level], L.lvl_h[level], fo, f.type, (GLsizei)lin, tmp);      /* resolution scale */
                 else glGetTextureSubImage(t->o.gl, level, 0, 0, is3d ? 0 : layer, L.lvl_w[level], L.lvl_h[level], is3d ? L.lvl_d[level] : 1, fo, f.type, (GLsizei)lin, tmp);
                 tex_swizzle_level(&L, level, tmp, dst);
+                if (!layer) nvn_front_pick_seen(t, tmp);
             }
         }
         t->hash = mem_hash(t->mem, t->data_size, t->ww_hashed || (t->b.flags & 0x10) != 0);
@@ -10512,6 +10515,16 @@ void nvn_gl_memory_written(uint64_t addr, uint64_t size) {
  * wrote there. Pool memory is host memory, but what was rendered into textures stored there lives in GL: it is written back
  * into the pool (as InvalidateTexels does), and storage buffers the GPU wrote go back too. The cursor's GPU pick reads its
  * result this way: as a no-op, nothing on the island map was ever under the cursor (A over a building did nothing). */
+/* The pick picture round the hand (63x63, R16UI): an object's number in each texel, 0xffff where there is none. */
+static volatile LONG g_pick_hit, g_pick_tick;
+void nvn_front_pick_seen(const Tex *t, const void *lin) {
+    if (t->b.width != 63 || t->b.height != 63 || t->b.format != 0xd || !lin) return;
+    const uint16_t *q = lin;
+    int hit = 0;
+    for (int y = 27; y <= 35; y++) for (int x = 27; x <= 35; x++) hit |= q[y * 63 + x] != 0xffff;
+    InterlockedExchange(&g_pick_hit, hit); InterlockedExchange(&g_pick_tick, (LONG)GetTickCount());
+}
+int nvn_front_pick(void) { return GetTickCount() - (DWORD)g_pick_tick < 250 ? (int)g_pick_hit : -1; }      /* (tomo.c: 1 something is under the island's hand, 0 nothing, -1 not known) */
 typedef struct { uint64_t addr, size; } InvalJob;
 static void job_invalidate(void *arg) {
     InvalJob *j = arg;
@@ -10538,9 +10551,13 @@ static void job_invalidate(void *arg) {
     ReleaseSRWLockShared(&g_tex_range_lock);
     for (size_t k = 0; k < nc; k++, walked++) {         /* records are never freed: the pointers stay good */
         Tex *t = cand[k];
-        if (t->dead || !t->mem || !t->gpu_written || t->b.packaged || !t->o.gl) continue;
+        if (t->dead || !t->mem || !t->gpu_written || t->b.packaged || (!t->o.gl && g_rb != &rb_vk)) continue;
         uint64_t a = (uint64_t)(uintptr_t)t->mem;
         if (a >= end || a + t->storage <= j->addr) continue;
+        if (g_rb == &rb_vk) {                      /* issue #50: the island's pick on Vulkan */
+            if (nvn_vk_invalidate_tex(t)) { if (j->addr <= a && a + t->storage <= end) t->game_inval = 1; n++; }
+            continue;
+        }
         ReadJob r;
         memset(&r, 0, sizeof r);
         r.tex = t; r.to_pool = 1;

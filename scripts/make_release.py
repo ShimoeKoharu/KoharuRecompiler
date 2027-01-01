@@ -8,6 +8,9 @@ needs neither the MSVC Build Tools nor the Windows SDK (scripts/setup.py --runti
 Needs no dump and reads nothing of the game: the exe is built from the runtime's own sources (tools/lifter/build.py host),
 which since game_data.h hold nothing derived from the dump; the game DLL it loads is built on the player's PC.
 
+On Linux (the Windows package made without Windows): --mingw <llvm-mingw folder>, with --glslang-src <glslang 16.6.0 source> in place of
+--glslang-dll. The exe, the launcher and the DLL are then built with llvm-mingw's clang and hold their C++ library; the audit is the same.
+
 The package, dist/tomodachi-runtime-<commit>.zip, holds:
     tomodachi_native.exe   the host runtime (runtime/*.c); it loads the game DLL at run time (gamedll.c), imports none
     TomodachiLauncher.exe  launcher/launcher.cpp (third_party/stb), built with a clang whose C++17 suits the MSVC library
@@ -141,6 +144,28 @@ def source_names():
     return _names
 
 
+def map_owners_lld(path, llvm):
+    """The objects in the map lld writes for a mingw exe ("address size align out in symbol", the owner before ":(.section)"). An object of the
+    link line has its path; a library's member has only its name, and counts as a library's only if one of the compiler's own libraries has a
+    member of that name. Everything else is returned as an object, for the caller to refuse."""
+    import glob
+    direct, members = set(), set()
+    for line in open(path, encoding='latin-1'):
+        m = re.match(r'[0-9a-f]{8,16}\s+[0-9a-f]{8,16} +\d+ {9}(\S.*):\([^()]*\)\s*$', line)
+        if m:
+            (direct if '/' in m.group(1) or '\\' in m.group(1) else members).add(m.group(1))
+    own = os.path.realpath(llvm) + os.sep
+    crt = {o for o in direct if os.path.realpath(o).startswith(own)}
+    archives = glob.glob(os.path.join(llvm, 'x86_64-w64-mingw32', 'lib', '*.a')) + glob.glob(os.path.join(llvm, 'lib', 'clang', '*', 'lib', '**', '*x86_64*.a'), recursive=True) + \
+        glob.glob(os.path.join(llvm, 'lib', 'clang', '*', 'lib', 'x86_64*', '**', '*.a'), recursive=True)
+    where = {}
+    for a in sorted(set(archives)):
+        for n in subprocess.run([os.path.join(llvm, 'bin', 'llvm-ar'), 't', a], capture_output=True, text=True, errors='replace').stdout.split('\n'):
+            where.setdefault(os.path.basename(n), os.path.basename(a))
+    libs = {os.path.basename(o) for o in crt} | {where[m] for m in members if m in where}
+    return {os.path.basename(o).lower() for o in direct - crt} | {m.lower() for m in members if m not in where}, sorted(libs)
+
+
 def audit_exe_build(work, exe, llvm):
     """The exe's own build: its linker map names only runtime objects, and it imports only the game DLL's three exports."""
     bad = []
@@ -155,19 +180,23 @@ def audit_exe_build(work, exe, llvm):
     # "Publics by Value" lines of link.exe's map end with the object: "boot.obj" for an object of the link line,
     # "libcmt:xyz.obj" / "kernel32:KERNEL32.dll" for a member of a library
     owners = set()
-    for line in open(mp, encoding='latin-1'):
+    mingw = os.environ.get('RECOMP_TARGET') == 'mingw'
+    for line in [] if mingw else open(mp, encoding='latin-1'):
         parts = line.split()
         if len(parts) >= 4 and re.match(r'^[0-9a-f]{4}:[0-9a-f]{8}$', parts[0]) and re.match(r'^[0-9a-f]{16}$', parts[2]):
             owners.add(parts[-1])
     direct = {o.lower() for o in owners if ':' not in o and o not in MAP_SPECIAL and o.lower() != os.path.splitext(exe)[0].lower() + '.exp'}
     libs = sorted({o.split(':')[0].lower() for o in owners if ':' in o})
+    if mingw:
+        direct, libs = map_owners_lld(mp, llvm)
+        allowed = {x.lower() for x in allowed} - {'menu_stub.obj'} | {'exe_rc.o'}      # exe_rc.o: icon, version, manifest (build.py mingw_resource)
     for o in sorted(direct - allowed):
         bad.append('the exe contains %s, which is not one of the runtime sources (build.py HOST_SOURCES)%s'
                    % (o, ': it is built from the dump' if o in DUMP_OBJECTS else ''))
     if len(direct & allowed) < len(allowed) * 0.9:
         bad.append('the map names %d of the %d runtime objects: not the map of this exe?' % (len(direct & allowed), len(allowed)))
     say('exe objects: %d runtime sources; libraries: %s' % (len(direct & allowed), ' '.join(libs)))
-    out = subprocess.run([os.path.join(llvm, 'bin', 'llvm-objdump.exe'), '-p', os.path.join(work, exe)], capture_output=True, text=True).stdout
+    out = subprocess.run([os.path.join(llvm, 'bin', 'llvm-objdump' + ('' if mingw else '.exe')), '-p', os.path.join(work, exe)], capture_output=True, text=True).stdout
     imports, cur = {}, None
     for line in out.splitlines():
         m = re.match(r'\s+DLL Name: (\S+)', line)
@@ -214,7 +243,7 @@ def undeclared_imports():
     import ast
     files = git('ls-files', '*.py').splitlines()
     with open(os.path.join(REPO, 'requirements.txt'), encoding='utf-8') as f:
-        reqs = [re.split(r'[=<>~!;\[ ]', l.strip(), 1)[0] for l in f if l.strip() and not l.lstrip().startswith('#')]
+        reqs = [re.split(r'[=<>~!;\[ ]', l.strip(), maxsplit=1)[0] for l in f if l.strip() and not l.lstrip().startswith('#')]
     have = ({{'Pillow': 'PIL', 'pycryptodome': 'Crypto'}.get(r, r) for r in reqs} | DEV_MODULES | set(sys.stdlib_module_names) |
             {os.path.splitext(os.path.basename(p))[0] for p in files})
     out = {}
@@ -230,6 +259,58 @@ def undeclared_imports():
 
 
 # ---------------------------------------------------------------------------------------------- build
+def write_rc(build, name, ico, ver, desc, manifest=None):
+    """<build>/<name>.rc: icon, version and (given) manifest for windres"""
+    d = os.path.join(build, 'rc')
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, 'app.ico'), 'wb') as f:
+        f.write(ico)
+    text = '1 ICON "%s"\n' % os.path.join(d, 'app.ico')
+    if manifest:
+        with open(os.path.join(d, name + '.manifest'), 'wb') as f:
+            f.write(manifest)
+        text += '1 24 "%s"\n' % os.path.join(d, name + '.manifest')
+    nums = ([int(x) for x in re.findall(r'\d+', ver)] + [0, 0, 0, 0])[:4]
+    text += ('1 VERSIONINFO\nFILEVERSION %d,%d,%d,%d\nPRODUCTVERSION %d,%d,%d,%d\nFILEFLAGSMASK 0x3f\nFILEOS 0x40004\nFILETYPE 1\nBEGIN\n' % tuple(nums * 2) +
+             ' BLOCK "StringFileInfo"\n BEGIN\n  BLOCK "040904b0"\n  BEGIN\n' +
+             ''.join('   VALUE "%s", "%s"\n' % kv for kv in (('CompanyName', 'KoharuRecompiler project'), ('FileDescription', desc), ('FileVersion', ver),
+                     ('LegalCopyright', 'Open source, see LICENSE'), ('ProductName', 'Tomodachi Life PC'), ('ProductVersion', ver))) +
+             '  END\n END\n BLOCK "VarFileInfo"\n BEGIN\n  VALUE "Translation", 0x409, 1200\n END\nEND\n')
+    path = os.path.join(d, name + '.rc')
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(text)
+    return path
+
+
+def mingw_res(llvm, rc):
+    out = rc[:-3] + '_rc.o'
+    subprocess.run([os.path.join(llvm, 'bin', 'x86_64-w64-mingw32-windres'), rc, out], check=True)
+    return out
+
+
+def build_glslang(a, llvm, build, work):
+    """ssbu_glslang.dll from glslang's source: the library without its optimiser (the shim never asks for it), then runtime/vk_glslang_shim.c"""
+    d, src = os.path.join(build, 'glslang'), os.path.abspath(a.glslang_src)
+    tool = lambda n: os.path.join(llvm, 'bin', 'x86_64-w64-mingw32-' + n)
+    say('building ssbu_glslang.dll ...')
+    for argv in (['cmake', '-G', 'Unix Makefiles', '-S', src, '-B', d, '-DCMAKE_SYSTEM_NAME=Windows', '-DCMAKE_C_COMPILER=' + tool('clang'), '-DCMAKE_CXX_COMPILER=' + tool('clang++'),
+                  '-DCMAKE_RC_COMPILER=' + tool('windres'), '-DCMAKE_BUILD_TYPE=Release', '-DENABLE_OPT=OFF', '-DENABLE_GLSLANG_BINARIES=OFF', '-DGLSLANG_TESTS=OFF',
+                  '-DBUILD_SHARED_LIBS=OFF', '-DCMAKE_CXX_FLAGS=-ffile-prefix-map=%s=.' % src], ['cmake', '--build', d, '-j', str(max(1, (os.cpu_count() or 4) * 2 // 3))]):
+        r = subprocess.run(argv, capture_output=True, text=True, errors='replace')
+        if r.returncode:
+            sys.exit('glslang was not built:\n' + (r.stdout + r.stderr)[-3000:])
+    out = os.path.join(build, 'glslang_dll')
+    os.makedirs(out, exist_ok=True)
+    dll, obj = os.path.join(out, 'ssbu_glslang.dll'), os.path.join(out, 'shim.o')
+    subprocess.run([tool('clang'), '-O2', '-w', '-I', src, '-I', os.path.join(d, 'include'), '-c', os.path.join(work, 'vk_glslang_shim.c'), '-o', obj], check=True)
+    libs = [os.path.join(d, 'glslang', n) for n in ('libglslang.a', 'libglslang-default-resource-limits.a')]
+    libs += [p for p in (os.path.join(d, *n) for n in (('SPIRV', 'libSPIRV.a'), ('glslang', 'libMachineIndependent.a'), ('glslang', 'libGenericCodeGen.a'),
+                                                       ('glslang', 'OSDependent', 'Windows', 'libOSDependent.a'))) if os.path.exists(p)]
+    subprocess.run([tool('clang++'), '-shared', '-static', '-s', obj] + libs + ['-o', dll], check=True)
+    shutil.copyfile(os.path.join(src, 'LICENSE.txt'), os.path.join(out, 'LICENSE-glslang.txt'))
+    return dll
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--out', default=os.path.join(REPO, 'dist'))
@@ -237,13 +318,17 @@ def main():
     ap.add_argument('--llvm'), ap.add_argument('--sdl3'), ap.add_argument('--vulkan-headers'), ap.add_argument('--suyu')
     ap.add_argument('--launcher-llvm', help='an LLVM whose clang compiles C++17 against the MSVC library (default C:\\Program Files\\LLVM)')
     ap.add_argument('--opus', help='opus.dll to ship beside the exe (optional; BSD licence)')
-    ap.add_argument('--glslang-dll', required=True, help='ssbu_glslang.dll (runtime/build_glslang.bat makes it), LICENSE-glslang.txt beside it: '
+    ap.add_argument('--mingw', help='on Linux: an llvm-mingw folder (bin/x86_64-w64-mingw32-clang); builds every Windows file with it')
+    ap.add_argument('--glslang-src', help='with --mingw: the glslang 16.6.0 source folder, built here (cmake) into ssbu_glslang.dll')
+    ap.add_argument('--glslang-dll', help='ssbu_glslang.dll (runtime/build_glslang.bat makes it), LICENSE-glslang.txt beside it: '
                     'the Vulkan renderer, which every graphics card but NVIDIA\'s gets, cannot start without it')
     ap.add_argument('--imgui', help='Dear ImGui v1.91.9b folder (imgui.h, imgui.cpp): the settings menu (F1) is built into the exe '
                                     '(MIT licence, shipped as LICENSE-imgui.txt); default IMGUI_ROOT or <repo>/deps/imgui; without it no menu')
     ap.add_argument('--against', help='a build\\work folder made from a dump: check that none of its tables is in the package')
     ap.add_argument('--allow-dirty', action='store_true', help='package a tree with uncommitted changes (testing only)')
     a = ap.parse_args()
+    if not a.glslang_dll and not (a.mingw and a.glslang_src):
+        ap.error('--glslang-dll is needed (or --mingw with --glslang-src)')
     t0 = time.time()
     commit = git('rev-parse', 'HEAD')
     dirty = bool(git('status', '--porcelain', '--untracked-files=no'))
@@ -257,13 +342,13 @@ def main():
     # tools: the same places setup.py looks
     deps = os.path.join(REPO, 'deps')
     find = setup.find_first
-    llvm = find([a.llvm, os.environ.get('LLVM_ROOT'), r'C:\llvm-9.0.0', os.path.join(deps, 'llvm')], lambda d: os.path.exists(os.path.join(d, 'bin', 'clang.exe')))
+    llvm = os.path.abspath(a.mingw) if a.mingw else find([a.llvm, os.environ.get('LLVM_ROOT'), r'C:\llvm-9.0.0', os.path.join(deps, 'llvm')], lambda d: os.path.exists(os.path.join(d, 'bin', 'clang.exe')))
     tools = {}
     for key, opt, envv, sub, probe in (('sdl3', a.sdl3, 'SDL3_ROOT', 'SDL3', os.path.join('lib', 'x64', 'SDL3.lib')),
                                        ('vulkan', a.vulkan_headers, 'VULKAN_HEADERS', 'Vulkan-Headers', os.path.join('include', 'vulkan', 'vulkan.h')),
                                        ('suyu', a.suyu, 'SUYU_ROOT', 'suyu', os.path.join('src', 'core', 'hle', 'service', 'mii', 'types', 'raw_data.cpp'))):
         tools[key] = find([opt, os.environ.get(envv), os.path.join(deps, sub)], lambda d, p=probe: os.path.exists(os.path.join(d, p)))
-    newer = find([a.launcher_llvm, os.environ.get('LAUNCHER_LLVM'), r'C:\Program Files\LLVM'], lambda d: os.path.exists(os.path.join(d, 'bin', 'clang.exe')))
+    newer = llvm if a.mingw else find([a.launcher_llvm, os.environ.get('LAUNCHER_LLVM'), r'C:\Program Files\LLVM'], lambda d: os.path.exists(os.path.join(d, 'bin', 'clang.exe')))
     if not newer:
         sys.exit('not found: an LLVM for the launcher (--launcher-llvm; its C++17 must suit the MSVC library: clang 20 or newer)')
     imgui = find([a.imgui, os.environ.get('IMGUI_ROOT'), os.path.join(deps, 'imgui')],
@@ -273,7 +358,7 @@ def main():
     missing = [k for k, v in tools.items() if not v] + ([] if llvm else ['llvm'])
     if missing:
         sys.exit('not found: %s (same options as scripts/setup.py)' % ', '.join(missing))
-    clang = os.path.join(llvm, 'bin', 'clang.exe')
+    clang = os.path.join(llvm, 'bin', 'x86_64-w64-mingw32-clang' if a.mingw else 'clang.exe')
     clang_ver = subprocess.run([clang, '--version'], capture_output=True, text=True).stdout.splitlines()[0]
 
     # 1. stage the sources exactly as setup.py does (one folder), nothing of the game
@@ -297,6 +382,13 @@ def main():
     if not ffmpeg:
         sys.exit('not found: FFmpeg headers (deps\\ffmpeg\\include): run python scripts/fetch_media.py, or set FFMPEG_ROOT')
     env['FFMPEG_ROOT'] = os.environ['FFMPEG_ROOT'] = ffmpeg
+
+    sys.path.insert(0, os.path.join(REPO, 'scripts'))
+    import make_setup
+    ver, ico = open(os.path.join(REPO, 'version.txt'), encoding='utf-8').read().strip(), make_setup.icon()
+    if a.mingw:                # resources are compiled in (there is no Windows here to write them into the finished file)
+        env['RECOMP_TARGET'] = os.environ['RECOMP_TARGET'] = 'mingw'
+        env['RECOMP_RC'] = write_rc(build, 'exe', ico, ver, 'Tomodachi Life PC')
 
     def run(argv, what):
         r = subprocess.run(argv, cwd=work, env=env, capture_output=True, text=True, errors='replace')
@@ -325,17 +417,21 @@ def main():
     lcx.work, lcx.logs = work, os.path.join(build, 'logs')
     lcx.tools = {'clang': clang, 'launcher_clang': os.path.join(newer, 'bin', 'clang.exe'), 'sdl3': tools['sdl3']}
     lcx.run = lambda step, argv, log=None, **kw: run(argv, log or step)
+    if a.mingw:
+        lcx.mingw = [mingw_res(llvm, write_rc(build, 'launcher', ico, ver, 'Tomodachi Life PC launcher',
+                                              make_setup.MANIFEST.replace(b'Setup', b'Launcher').split(b'  <application')[0] + b'</assembly>\n'))]
+        lcx.tools['launcher_clang'] = os.path.join(llvm, 'bin', 'x86_64-w64-mingw32-clang++')
+        if not a.glslang_dll:
+            a.glslang_dll = build_glslang(a, llvm, build, work)
     setup.build_launcher(lcx)
     for f in PACKAGE_FILES:
         if not os.path.exists(os.path.join(work, f)):
             sys.exit('%s was not produced' % f)
     # what Windows' file properties show, and the project's own icon: here once, so that every player's exes are the same bytes
     # (Defender flagged the launcher, which had neither: #40). Nothing writes into them on the player's PC.
-    sys.path.insert(0, os.path.join(REPO, 'scripts'))
-    import make_setup
-    ver, ico = open(os.path.join(REPO, 'version.txt'), encoding='utf-8').read().strip(), make_setup.icon()
-    make_setup.stamp(os.path.join(work, 'TomodachiLauncher.exe'), None, ico, manifest=make_setup.MANIFEST.replace(b'Setup', b'Launcher').split(b'  <application')[0] + b'</assembly>\n', version=make_setup.version_info(ver, 'Tomodachi Life PC Launcher'))
-    make_setup.stamp(os.path.join(work, EXE), None, ico, manifest=None, version=make_setup.version_info(ver, 'Tomodachi Life PC'))
+    if not a.mingw:
+        make_setup.stamp(os.path.join(work, 'TomodachiLauncher.exe'), None, ico, manifest=make_setup.MANIFEST.replace(b'Setup', b'Launcher').split(b'  <application')[0] + b'</assembly>\n', version=make_setup.version_info(ver, 'Tomodachi Life PC Launcher'))
+        make_setup.stamp(os.path.join(work, EXE), None, ico, manifest=None, version=make_setup.version_info(ver, 'Tomodachi Life PC'))
 
     # 4. the package folder
     pkg = os.path.join(build, 'package')
@@ -357,6 +453,9 @@ def main():
             files.append('LICENSE-opus.txt')
     licences = [(os.path.join(REPO, 'LICENSE'), 'LICENSE-tomodachi-native.txt'),
                 (next((os.path.join(tools['sdl3'], n) for n in ('LICENSE.txt', 'COPYING.txt') if os.path.exists(os.path.join(tools['sdl3'], n))), None), 'LICENSE-SDL3.txt')]
+    licences.append((os.path.join(REPO, 'third_party', 'fidelityfx', 'LICENSE.txt'), 'LICENSE-fidelityfx.txt'))
+    if a.mingw:                                # the C and C++ libraries inside the files built with llvm-mingw
+        licences.append((os.path.join(llvm, 'LICENSE.TXT'), 'LICENSE-llvm-mingw.txt'))
     if imgui and os.path.exists(os.path.join(imgui, 'LICENSE.txt')):
         licences.append((os.path.join(imgui, 'LICENSE.txt'), 'LICENSE-imgui.txt'))
     for src, dst in licences:
@@ -367,8 +466,8 @@ def main():
                 'under your choice of the MIT licence or the public domain (Unlicense), as written at the end of each header\n'
                 '(third_party/stb in the source repository).\n')
     with open(os.path.join(pkg, 'README.txt'), 'w', newline='\r\n') as f:
-        f.write('THIS IS NOT THE GAME. To install Tomodachi Life, download Tomodachi-Life-PC-Setup.exe from the Releases of\n'
-                'the TomodachiLife-recomp project on GitHub and run it.\n\n'      # no URL: the owner\'s name trips the audit
+        f.write('THIS IS NOT THE GAME. To install Tomodachi Life, download KoharuRecompiler-Windows-<version>.zip from the\n'
+                'Releases of the KoharuRecompiler project on GitHub.\n\n'      # no URL: the owner\'s name trips the audit
                 'Prebuilt runtime of the Tomodachi Life native port (our own code only; nothing of the game is in it).\n'
                 'scripts/install.py downloads and checks it; scripts/setup.py --runtime <this folder or zip> uses it, and builds\n'
                 'the game DLL from your own dump with LLVM alone. manifest.json lists the files and their SHA-256.\n')
@@ -387,7 +486,7 @@ def main():
         'game_dll': setup.GAME_DLL,
         'game_builds': sorted(setup.GAME_BUILDS.values()),
         'built': time.strftime('%Y-%m-%d %H:%M'),
-        'toolchain': {'clang': clang_ver, 'linker': 'MSVC link.exe (through clang)'},
+        'toolchain': {'clang': clang_ver, 'linker': 'lld (llvm-mingw)' if a.mingw else 'MSVC link.exe (through clang)'},
         'settings_menu': bool(imgui),          # Dear ImGui built in (F1)
         'files': {n: {'sha256': sha256(os.path.join(pkg, n)), 'size': os.path.getsize(os.path.join(pkg, n))}
                   for n in sorted(os.listdir(pkg))},

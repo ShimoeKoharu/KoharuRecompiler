@@ -31,6 +31,9 @@ TARGET_MACOS = os.environ.get('RECOMP_TARGET') == 'macos'
 # loads (android_main.c: SDL_main), the game libtomodachi_game.so; scripts/android/build_apk.py packs them.
 TARGET_ANDROID = os.environ.get('RECOMP_TARGET') == 'android'
 ANDROID_ABI = os.environ.get('RECOMP_ANDROID_ABI', 'arm64-v8a')
+# RECOMP_TARGET=mingw: the WINDOWS host exe made on a Linux PC, with llvm-mingw's clang (RECOMP_CLANG = its x86_64-w64-mingw32-clang):
+# what scripts/make_release.py --mingw packs for players. The game DLL is still built on the player's PC (RECOMP_NOCRT).
+TARGET_MINGW = os.environ.get('RECOMP_TARGET') == 'mingw'
 TARGET_POSIX = TARGET_LINUX or TARGET_MACOS or TARGET_ANDROID
 PLAT_FLAGS = ['-fPIC', '-fvisibility=hidden', '-include', os.path.join(HERE, 'plat', 'plat_pre.h')] if TARGET_POSIX else []
 MACOS_MIN = ['-mmacosx-version-min=14.4'] if TARGET_MACOS else []     # os_sync_wait_on_address (plat_posix.c): macOS 14.4+
@@ -39,6 +42,8 @@ PLAT_FLAGS += ['--target=%s-linux-android29' % ('x86_64' if ANDROID_ABI == 'x86_
 # x86-64: 16-byte atomics (the lifted LDXP/STXP, CASP) inline as cmpxchg16b; without it -O1 code on Linux calls
 # __atomic_compare_exchange_16 (libatomic) and -O2 code on Windows __sync_val_compare_and_swap_16, neither of them linked
 PLAT_FLAGS += ['-mcx16'] if not TARGET_MACOS and not (TARGET_ANDROID and ANDROID_ABI != 'x86_64') else []
+MINGW_FLAGS = ['-gcodeview', '-fms-extensions', '-D_CRT_SECURE_NO_WARNINGS', '-D__USE_MINGW_ANSI_STDIO=0', '-mcx16', '-D_WIN32_WINNT=0x0A00', '-DNTDDI_VERSION=0x0A00000C',
+               '-isystem', os.path.join(HERE, 'plat', 'mingw'), '-include', 'mingw_pre.h', '-ffile-prefix-map=%s=.' % os.path.dirname(HERE)] if TARGET_MINGW else []
 CFLAGS = ['-c', '-O1', '-w', '-fno-strict-aliasing', '-I', HERE, '-I', GEN] + PLAT_FLAGS
 HOST_SOURCES = ['hostrt.c', 'boot.c', 'nnsdk.c', 'libcxx.c', 'os_threads.c', 'nvn_stub.c', 'nvn_gl.c', 'nvn_vk.c', 'mx_translate.c', 'tex_decode.c', 'nnfs.c', 'clib.c', 'nntime.c', 'nnhid.c', 'nnpad_sdl.c', 'nnpad_gca.c', 'display.c', 'nnpl.c', 'nnfontll.c', 'nnmovie.c', 'nnmisc.c', 'nnaudio.c', 'nnro.c', 'nnmovie_mf.c', 'nniostream.c', 'nncxxrt.c', 'nncxxlib.c', 'nnlibc2.c',
                 'sdklift_rt.c', 'nnsdk2.c', 'nnmii.c', 'nnapplet.c', 'nnalbum.c', 'nnnet.c', 'nnfsdir.c', 'nnunwind.c', 'nvn_sdk.c', 'nvn_c4.c', 'nvn_c5.c', 'hitch.c', 'gfx_options.c', 'debug_mode.c', 'r1_state.c',
@@ -57,7 +62,7 @@ GAME_DATA_SOURCES = ['game_data.c', 'sdkdata.c', 'nro_registry.c', 'sdklift_gen.
 NOCRT = os.environ.get('RECOMP_NOCRT', '') not in ('', '0')
 NOCRT_DIR = os.path.join(HERE, 'nocrt')
 NOCRT_FLAGS = ['-nostdlibinc', '-isystem', NOCRT_DIR, '-DGAME_NOCRT'] if NOCRT else []
-LLD_LINK = os.path.join(os.path.dirname(CLANG), 'lld-link.exe')
+LLD_LINK = os.path.join(os.path.dirname(CLANG), 'lld-link' if TARGET_MINGW else 'lld-link.exe')
 # A handful of files hold functions so large that clang -O1 needs more than an hour on them;
 # pass --opt=-O0 to compile whatever is still missing without optimization.
 OPT = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--opt=')), '-O1')
@@ -183,10 +188,25 @@ HAVE_IMGUI = os.path.isfile(os.path.join(IMGUI, 'imgui.h')) and os.path.isfile(o
 CXX_SOURCES = ([os.path.join(HERE, 'menu.cpp')] + [os.path.join(IMGUI, n) for n in ('imgui.cpp', 'imgui_draw.cpp', 'imgui_tables.cpp', 'imgui_widgets.cpp')]
                if HAVE_IMGUI else [])
 CXX_FLAGS = ['-x', 'c++', '-std=c++14', '-O1', '-g', '-w', '-fno-exceptions', '-fno-rtti', '-D_CRT_SECURE_NO_WARNINGS', '-DIMGUI_USER_CONFIG="menu_imconfig.h"', '-I', HERE, '-I', IMGUI]
+# AMD's FSR 2 / FSR 3 (third_party/fidelityfx, staged as ffx\\) and the loaders of FSR 4 and DLSS (up_*.c*): C++17, only on Windows and Linux;
+# elsewhere, or without those sources, up_none.c: nvn_vk_temporal.c then uses the upscaler of our own
+FFX = os.path.join(HERE, 'ffx')
+HAVE_FFX = (TARGET_LINUX or not TARGET_POSIX) and os.path.isfile(os.path.join(FFX, 'ffx_spv.h'))
+FFX_SOURCES = [os.path.join(FFX, 'src', *n.split('/')) for n in ('backends/vk/ffx_vk.cpp', 'components/fsr2/ffx_fsr2.cpp', 'components/fsr3upscaler/ffx_fsr3upscaler.cpp',
+               'shared/ffx_assert.cpp', 'shared/ffx_message.cpp', 'shared/ffx_object_management.cpp', 'shared/ffx_breadcrumbs_list.cpp')] if HAVE_FFX else []
+CXX_SOURCES += FFX_SOURCES + ([os.path.join(HERE, 'up_ffx.cpp'), os.path.join(HERE, 'up_fsr4.cpp')] if HAVE_FFX else [])
+HOST_SOURCES.append('up_dlss.c' if HAVE_FFX else 'up_none.c')
+FFX_FLAGS = ['-std=c++17', '-I', FFX, '-I', os.path.join(FFX, 'include'), '-I', os.path.join(FFX, 'src', 'shared'), '-I', os.path.join(FFX, 'src', 'backends', 'shared'),
+             '-I', os.path.join(os.environ.get('VULKAN_HEADERS', os.path.join(HERE, '..', 'reference', 'upstream', 'Vulkan-Headers')), 'include'),
+             '-DFFX_FSR2', '-DFFX_FSR3UPSCALER', '-include', os.path.join(FFX, 'ffx_port.h')] + ([] if TARGET_POSIX else ['-DNOMINMAX'])
 LIBS = ['-luser32', '-lgdi32', '-lwinmm', '-lmfplat', '-lmfreadwrite', '-lmfuuid', '-lole32', '-lshlwapi', '-lshell32', '-lsetupapi']
 # Media Foundation delay-loaded: Windows N without the Media Feature Pack has no MFPlat.dll, and the exe must still start
 # there (the movies then play with FFmpeg, mf_ffmpeg.c); nnmovie_mf.c's movie_mf_present() is asked before any call.
 LIBS += ['-ldelayimp', '-Wl,/DELAYLOAD:MFPlat.DLL', '-Wl,/DELAYLOAD:MFReadWrite.dll']
+if TARGET_MINGW:              # lld's names for the same; the C++ library inside the exe
+    LIBS = [l for l in LIBS if not l.startswith('-Wl,/')] + ['-Wl,--delayload=MFPlat.DLL', '-Wl,--delayload=MFReadWrite.dll', '-ladvapi32', '-loleaut32', '-luuid', '-lws2_32', '-lbcrypt', '-static', '-lc++']
+    HOST_FLAGS = HOST_FLAGS + MINGW_FLAGS
+    CXX_FLAGS = CXX_FLAGS + MINGW_FLAGS
 # mf_ffmpeg.c: the movie fallback for PCs whose Media Foundation cannot play the movies (plat_mf.c on FFmpeg's DLLs, which
 # the exe loads at run time: nothing is linked). Built only with FFmpeg's headers: FFMPEG_ROOT (scripts\setup.py sets it),
 # default deps\ffmpeg, the package scripts\fetch_media.py downloads; without them the exe simply has no fallback.
@@ -227,6 +247,20 @@ elif TARGET_POSIX:
     CXX_FLAGS = CXX_FLAGS + PLAT_FLAGS + ['-I', os.path.join(HERE, 'plat')] + pkg('--cflags')
     if HAVE_IMGUI:
         LIBS += ['-lc++'] if TARGET_MACOS else ['-lstdc++']
+
+
+def mingw_resource(objdir):
+    """The manifest (and, from make_release.py, the icon and version: RECOMP_RC) as an object: no Windows API here to stamp it."""
+    rc, res = os.path.join(objdir, 'exe.rc'), os.path.join(objdir, 'exe_rc.o')
+    with open(os.path.join(objdir, 'exe.manifest'), 'wb') as f:
+        f.write(EXE_MANIFEST)
+    extra = os.environ.get('RECOMP_RC')
+    with open(rc, 'w') as f:
+        f.write('1 24 "exe.manifest"\n' + (open(extra, encoding='utf-8').read() if extra else ''))
+    r = subprocess.run([os.path.join(os.path.dirname(CLANG), 'x86_64-w64-mingw32-windres'), 'exe.rc', 'exe_rc.o'], cwd=objdir, capture_output=True, text=True, errors='replace')
+    if r.returncode:
+        raise SystemExit('windres: ' + (r.stdout + r.stderr)[-2000:])
+    return res
 
 
 def debug_link_flags(out):
@@ -349,6 +383,8 @@ def game_import_lib(objdir):
 def compile_host(job):
     src, obj = job
     flags = CXX_FLAGS if src.endswith('.cpp') else HOST_FLAGS
+    if src in FFX_SOURCES or os.path.basename(src).startswith('up_') and src.endswith('.cpp'):
+        flags = flags + FFX_FLAGS
     if TARGET_ANDROID and os.path.basename(src) == 'boot.c':
         flags = flags + ['-Dmain=tomo_main']        # android_main.c's SDL_main calls it
     r = subprocess.run([CLANG, '-c'] + flags + [src, '-o', obj], capture_output=True, text=True, errors='replace')
@@ -407,7 +443,7 @@ def cmd_link(host_only=False):
     for src in CXX_SOURCES:                          # U1: the settings menu (C++); imgui's own files depend on their source and menu_imconfig.h only
         obj = os.path.join(objdir, os.path.splitext(os.path.basename(src))[0] + '_cxx.obj')
         objs.append(obj)
-        dep = newest_dep if src.endswith('menu.cpp') else os.path.getmtime(os.path.join(HERE, 'menu_imconfig.h'))
+        dep = newest_dep if os.path.dirname(src) == HERE else os.path.getmtime(os.path.join(HERE, 'menu_imconfig.h'))
         if not os.path.exists(obj) or os.path.getmtime(obj) < max(os.path.getmtime(src), dep):
             jobs.append((src, obj))
     failed = 0
@@ -428,6 +464,10 @@ def cmd_link(host_only=False):
         game = (['-L', HERE, '-l:' + GAME_DLL, '-Wl,--no-undefined'] if not host_only or os.path.exists(os.path.join(HERE, GAME_DLL))
                 else ['-Wl,--unresolved-symbols=ignore-in-object-files'])      # (host alone with the library built: still linked to it, DT_NEEDED)
         r = subprocess.run([CLANG] + PLAT_FLAGS + ['-shared', '-Wl,-soname,libmain.so'] + objs + game + LIBS + ['-o', out], capture_output=True, text=True, errors='replace')
+    elif TARGET_MINGW:
+        base = os.path.splitext(out)[0]
+        r = subprocess.run([CLANG] + objs + [mingw_resource(objdir), game_import_lib(objdir), os.path.join(SDL_DIR, 'SDL3.lib')] + LIBS +
+                           ['-Wl,--pdb=' + base + '.pdb', '-Wl,-Map=' + base + '.map', '-Wl,--gc-sections', '-Wl,--no-insert-timestamp', '-o', out], capture_output=True, text=True, errors='replace')
     else:
         r = subprocess.run([CLANG] + objs + [game_import_lib(objdir), os.path.join(SDL_DIR, 'SDL3.lib')] + LIBS + debug_link_flags(out) + ['-o', out], capture_output=True, text=True, errors='replace')
     if r.returncode == 0 and not TARGET_POSIX:
@@ -439,7 +479,7 @@ def cmd_link(host_only=False):
                 raise
     print((r.stdout + r.stderr)[-4000:])                 # link.exe reports its errors on stdout
     if r.returncode == 0:
-        if not TARGET_POSIX:
+        if not TARGET_POSIX and not TARGET_MINGW:
             stamp_manifest(out)
         print('linked %s: %.1f MB in %.1fs (%d host files recompiled)' % (out, os.path.getsize(out) / 1048576.0, time.time() - t0, len(jobs)))
     return r.returncode

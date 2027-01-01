@@ -1,7 +1,7 @@
 """The launcher's logo, from the player's own game files: Title_WW_LogoS of romfs/Layout/Common_Title_00 (a zstd SARC
 holding timg/__Combined.bntx), decoded by tools/extract/bntx_png.c into build/work/title-logo.png. Game art: it stays in
 build/ and is never committed.
-The logo is also the icon of the shortcuts (build/work/tomodachi.ico, scripts/shortcuts.py) and of the game window (copied to opensmash.ico, the file
+The project's own icon (assets/BuilderIcon.png) is the icon of the shortcuts (build/work/tomodachi.ico, scripts/shortcuts.py) and of the game window (copied to opensmash.ico, the file
 runtime/display.c loads). It is not written into the exes: an exe changed on each PC can never build a reputation with Defender, nor be cleared for everyone by
 a false-positive submission (issues #31, #40). The package's exes carry the project's own icon (scripts/make_release.py), so no game art.
 
@@ -26,6 +26,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(REPO, 'build', 'work')
 DEPS = os.environ.get('SSBU_DEPS') or next((d for d in (os.path.join(REPO, 'deps'), os.path.join(REPO, '..', 'ssbu-recomp', 'deps'))
                                             if os.path.isdir(os.path.join(d, 'llvm'))), os.path.join(REPO, 'deps'))
+ICON = os.path.join(REPO, 'assets', 'BuilderIcon.png')
 ARCHIVE = os.path.join('romfs', 'Layout', 'Common_Title_00.Nin_NX_NVN.blarc.zs')
 LOGO = 'Title_WW_LogoS^w'
 FONT_ARCHIVE = os.path.join('romfs', 'Font', 'Font.Nin_NX_NVN.bfarc.zs')
@@ -62,9 +63,9 @@ def bntx_png():
 
 
 def make_icon(work):
-    """work/tomodachi.ico (16 to 256 px) from work/title-logo.png: the logo centred on a transparent square."""
+    """work/tomodachi.ico (16 to 256 px) from assets/BuilderIcon.png, the project's own icon: centred on a transparent square."""
     from PIL import Image
-    im = Image.open(os.path.join(work, 'title-logo.png')).convert('RGBA')
+    im = Image.open(ICON).convert('RGBA')
     im = im.crop(im.getbbox())
     side = max(im.size)
     sq = Image.new('RGBA', (side, side))

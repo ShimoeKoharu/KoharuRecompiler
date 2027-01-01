@@ -123,7 +123,7 @@ static struct {
     VkSwapchainKHR swapchain;
     VkSurfaceFormatKHR format;
     VkPresentModeKHR mode;
-    VkExtent2D extent;
+    VkExtent2D extent, extent_asked; int size_ours;      /* size_ours: the surface leaves the size to us (Wayland); extent_asked: the window size it was made for */
     VkImage images[16];
     uint32_t image_count;
     VkCommandPool pool;
@@ -214,6 +214,18 @@ static void swapchain_destroy(void) {
     vkDestroySwapchainKHR(V.device, V.swapchain, NULL);
     V.swapchain = NULL; V.image_count = 0;
 }
+/* Wayland never says that a swapchain no longer has the window's size (no OUT_OF_DATE, no SUBOPTIMAL): the compositor stretches
+ * the old images. A game started in a 1280x720 window and then put to full screen stayed at 1280x720, blurred. Asked before
+ * every present: 1 = the window has another size now, make the swapchain again. */
+static int swapchain_window_changed(void) {
+#if defined(_WIN32) || defined(__ANDROID__)
+    return 0;                                            /* there the surface says it itself */
+#else
+    int w = 0, h = 0;
+    if (!V.swapchain || !V.size_ours || !SDL_GetWindowSizeInPixels((SDL_Window *)V.hwnd, &w, &h) || w <= 0 || h <= 0) return 0;
+    return (uint32_t)w != V.extent_asked.width || (uint32_t)h != V.extent_asked.height;
+#endif
+}
 /* Returns 0 when there is nothing to present to (a minimised window has a zero-sized surface). */
 static int swapchain_create(void) {
     VkSurfaceCapabilitiesKHR caps;
@@ -223,11 +235,13 @@ static int swapchain_create(void) {
 #endif
     if (r != VK_SUCCESS) vk_fatal("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", r);
     VkExtent2D ext = caps.currentExtent;
+    V.size_ours = ext.width == 0xffffffffu;
 #ifdef _WIN32
     if (ext.width == 0xffffffffu) { RECT rc; GetClientRect(V.hwnd, &rc); ext.width = (uint32_t)rc.right; ext.height = (uint32_t)rc.bottom; }
 #else
     if (ext.width == 0xffffffffu) { int w = 0, h = 0; SDL_GetWindowSizeInPixels((SDL_Window *)V.hwnd, &w, &h); ext.width = (uint32_t)w; ext.height = (uint32_t)h; }   /* Wayland leaves the size to us */
 #endif
+    V.extent_asked = ext;                                /* before the limits below: what the window's size is compared with */
     if (ext.width < caps.minImageExtent.width) ext.width = caps.minImageExtent.width;
     if (ext.height < caps.minImageExtent.height) ext.height = caps.minImageExtent.height;
     if (caps.maxImageExtent.width && ext.width > caps.maxImageExtent.width) ext.width = caps.maxImageExtent.width;
@@ -244,7 +258,7 @@ static int swapchain_create(void) {
     ci.imageExtent = ext;
     ci.imageArrayLayers = 1;
     ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    {   const char *mt = getenv("SSBU_MENU_TEST");             /* U1, test only: the settings menu's picture is read back from the swapchain image */
+    {   const char *mt = getenv("SSBU_MENU_TEST") ? getenv("SSBU_MENU_TEST") : getenv("TOMO_MENU_TEST");             /* U1, test only: the settings menu's picture is read back from the swapchain image */
         g_mu_shot_src = mt && mt[0] && (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
         if (g_mu_shot_src) ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT; }
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -559,6 +573,7 @@ static void wait_last_submit(void) {
 static void present_colour(const float rgba[4]) {
     if (!V.alive) return;
     wait_last_submit();
+    if (swapchain_window_changed()) { swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); }
     if (!V.swapchain && !swapchain_create()) { InterlockedIncrement64(&g_vk_skipped); return; }
     uint32_t index = 0;
     VkResult r = vkAcquireNextImageKHR(V.device, V.swapchain, 1000000000ull, V.acquired, NULL, &index);

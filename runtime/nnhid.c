@@ -640,6 +640,13 @@ int nnhid_mouse_left(void) { return g_mouse_on && g_mouse_left; }
 static volatile LONG g_mouse_right;
 static volatile LONG g_on_prompt;                /* the left button went down on a button prompt (tomo.c's island leaves it alone) */
 int nnhid_mouse_buttons(void) { return g_mouse_on ? (int)((g_mouse_left && !g_on_prompt) | (g_mouse_right << 1)) : 0; }      /* (osk.c, tomo.c's island) */
+static int dialog_beside(float x, float y) {      /* no button of the page is under the mouse */
+    int hit = 0;
+    AcquireSRWLockShared(&g_dlg_lock);
+    for (int i = 0; i < g_dlg_n; i++) hit |= x >= g_dlg_rect[i][0] && x <= g_dlg_rect[i][2] && y >= g_dlg_rect[i][1] && y <= g_dlg_rect[i][3];
+    ReleaseSRWLockShared(&g_dlg_lock);
+    return !hit;
+}
 static int dialog_click_ok(float x, float y) {    /* a click presses A only on the focused button under the mouse (where it is now) */
     DWORD now = GetTickCount();
     if (now - (DWORD)g_dlg_tick > 250 || g_dlg_state == 0) return 1;      /* no buttons on screen lately */
@@ -657,7 +664,8 @@ void nnhid_pointer_free(void) { InterlockedExchange(&g_pointer_tick, (LONG)GetTi
 static float g_pr_rect[32][4]; static int g_pr_btn[32], g_pr_n; static volatile LONG g_pr_tick;
 void nnhid_prompts(const float (*r)[4], const int *code, int n) {
     static const struct { int code, btn; } map[] = {{0xe0e0, BTN_A}, {0xe0e1, BTN_B}, {0xe0e2, BTN_X}, {0xe0e3, BTN_Y}, {0xe0e4, BTN_L}, {0xe0e5, BTN_R},
-                                                  {0xe0e6, BTN_ZL}, {0xe0e7, BTN_ZR}, {0xe0ef, BTN_PLUS}, {0xe0f0, BTN_MINUS}};
+                                                  {0xe0e6, BTN_ZL}, {0xe0e7, BTN_ZR}, {0xe0ef, BTN_PLUS}, {0xe0f0, BTN_MINUS},
+                                                  {0xe103, BTN_STICK_L}, {0xe104, BTN_STICK_L}, {0xe105, BTN_STICK_R}};
     AcquireSRWLockExclusive(&g_dlg_lock);
     g_pr_n = 0;
     for (int i = 0; i < n && i < 32; i++)
@@ -676,6 +684,62 @@ static int prompt_at(float x, float y) {          /* the button whose prompt is 
             if (x >= g_dlg_rect[i][0] && x <= g_dlg_rect[i][2] && y >= g_dlg_rect[i][1] && y <= g_dlg_rect[i][3] && (g_dlg_rect[i][2] - g_dlg_rect[i][0]) * (g_dlg_rect[i][3] - g_dlg_rect[i][1]) < area) { btn = -1; break; }
     ReleaseSRWLockShared(&g_dlg_lock);
     return btn;
+}
+/* A row of tabs (tomo.c tabs_seen): a click on one presses L / R (ZL / ZR), once per tab the game opens, until that one is open.
+ * It stops when nothing changes for a second and a half or the one clicked was passed (a tab that cannot be opened is skipped). */
+static float g_tab_rect[16][4]; static int g_tab_n, g_tab_sel, g_tab_code, g_tab_goal = -1; static volatile LONG g_tab_tick;
+void nnhid_tabs(const float (*r)[4], int n, int sel, int code) {
+    if (n <= 0) return;
+    AcquireSRWLockExclusive(&g_dlg_lock);
+    g_tab_n = n > 16 ? 16 : n; g_tab_sel = sel; g_tab_code = code;
+    memcpy(g_tab_rect, r, sizeof g_tab_rect[0] * (size_t)g_tab_n);
+    ReleaseSRWLockExclusive(&g_dlg_lock);
+    InterlockedExchange(&g_tab_tick, (LONG)GetTickCount());
+}
+/* Arrows and sliders (tomo.c dlg_controls): a press that begins on one is counted there, never an A; tomo.c answers with pushes
+ * of the left stick (nnhid_push, each good for a few polls). */
+static float g_ctl_rect[32][4], g_ctl_xy[2]; static int g_ctl_n; static volatile LONG g_ctl_tick, g_ctl_press, g_push_x, g_push_y, g_push_tick;
+void nnhid_controls(const float (*r)[4], int n) {
+    AcquireSRWLockExclusive(&g_dlg_lock);
+    g_ctl_n = n > 32 ? 32 : n; memcpy(g_ctl_rect, r, sizeof g_ctl_rect[0] * (size_t)g_ctl_n);
+    ReleaseSRWLockExclusive(&g_dlg_lock);
+    InterlockedExchange(&g_ctl_tick, (LONG)GetTickCount());
+}
+int nnhid_control_press(float xy[2]) { AcquireSRWLockShared(&g_dlg_lock); xy[0] = g_ctl_xy[0]; xy[1] = g_ctl_xy[1]; const int n = (int)g_ctl_press; ReleaseSRWLockShared(&g_dlg_lock); return n; }
+void nnhid_push(int x, int y) { InterlockedExchange(&g_push_x, x); InterlockedExchange(&g_push_y, y); InterlockedExchange(&g_push_tick, (LONG)GetTickCount()); }
+static int control_press(float x, float y) {
+    int hit = 0;
+    if (GetTickCount() - (DWORD)g_ctl_tick > 250) return 0;
+    AcquireSRWLockExclusive(&g_dlg_lock);
+    for (int i = 0; i < g_ctl_n && !hit; i++) hit = x >= g_ctl_rect[i][0] && x <= g_ctl_rect[i][2] && y >= g_ctl_rect[i][1] && y <= g_ctl_rect[i][3];
+    if (hit) { g_ctl_xy[0] = x; g_ctl_xy[1] = y; InterlockedIncrement(&g_ctl_press); }
+    ReleaseSRWLockExclusive(&g_dlg_lock);
+    return hit;
+}
+static int tab_at(float x, float y) {
+    int hit = -1;
+    if (GetTickCount() - (DWORD)g_tab_tick > 250) return -1;
+    AcquireSRWLockShared(&g_dlg_lock);
+    for (int i = 0; i < g_tab_n && hit < 0; i++) if (x >= g_tab_rect[i][0] && x <= g_tab_rect[i][2] && y >= g_tab_rect[i][1] && y <= g_tab_rect[i][3]) hit = i;
+    ReleaseSRWLockShared(&g_dlg_lock);
+    return hit;
+}
+static void tabs_step(uint64_t *buttons) {
+    static int goal = -1, from, dir, down; static DWORD since, last;
+    if (g_tab_goal < 0) { goal = -1; return; }
+    AcquireSRWLockShared(&g_dlg_lock);
+    const int sel = g_tab_sel, code = g_tab_code;
+    ReleaseSRWLockShared(&g_dlg_lock);
+    const DWORD now = GetTickCount();
+    if (now - (DWORD)g_tab_tick > 250 || sel == g_tab_goal || (goal != g_tab_goal && sel < 0)) { g_tab_goal = -1; return; }
+    if (sel < 0) { if (now - since > 1500) g_tab_goal = -1; return; }      /* (between two: the mark of the new one fades in) */
+    const int d = sel < g_tab_goal ? 1 : -1;
+    if (goal != g_tab_goal) { goal = g_tab_goal; dir = d; from = -1; }
+    if (d != dir || (from >= 0 && (sel - from) * dir < 0)) { g_tab_goal = -1; return; }      /* (passed, or round to the other end) */
+    if (from != sel) { from = sel; since = last = now; down = 4; }      /* (a new tab open: the next press) */
+    else if (now - since > 1500) { g_tab_goal = -1; return; }
+    if (!down && now - last > 200) { last = now; down = 4; }      /* (not taken: the game ignores it while the tab before slides in) */
+    if (now - last > 60 && down > 0) { down--; *buttons |= 1ull << (code == 0xe0e6 ? (d > 0 ? BTN_ZR : BTN_ZL) : (d > 0 ? BTN_R : BTN_L)); }
 }
 static int mouse_test(float *x, float *y, int *b, int *wheel) {
     static const char *spec = (const char *)-1;
@@ -712,7 +776,7 @@ void nnhid_hold_a(int on) { InterlockedExchange(&g_hold_a, on); }
 static void mouse_poll(uint64_t *buttons, int *lx, int *ly, int *rx, int *ry) {
     static float px = -1e9f, py = -1e9f;
     static int nudge, zoom, zoom_dir, flick, flick_dir, tap;
-    int tomo_island(void), island = tomo_island();      /* the island: the left button drags and clicks there (tomo.c isle_mouse), the middle one turns it */
+    int tomo_island(void), island = tomo_island();      /* the island: the left button drags and clicks there (tomo.c isle_mouse), the middle one turns it (and the Mii in the editor) */
     int tomo_carry(void), carry = g_mouse_on && tomo_carry();
     int tomo_centred(void), panmode = g_mouse_on && !island && !carry && tomo_centred();      /* the hand held in the middle without the island's camera
                                                                                                   * (the Island Builder): a drag is the stick, a click A */
@@ -733,18 +797,27 @@ static void mouse_poll(uint64_t *buttons, int *lx, int *ly, int *rx, int *ry) {
         float px_was = px;
         px = x; py = y; g_mouse_xy[0] = x; g_mouse_xy[1] = y;
         InterlockedExchange(&g_mouse_left, b & 1); InterlockedExchange(&g_mouse_right, (b >> 1) & 1);
+        static int drag;                           /* a page with buttons: the left button held from beside them turns what it shows (the Mii), as the middle one does */
+        if (!(b & 1)) drag = 0;
         {   static int pb, on_prompt = -1, held;     /* a press that began on a button prompt taps that button (4 polls: a held one repeats), not A
                                                        * (on the island the press is then not a drag or a click there either: g_on_prompt) */
+            static int on_tab;
             if ((b & 1) && !(pb & 1)) { on_prompt = g_mouse_on ? prompt_at(x, y) : -1; held = 0;
+                const int t = g_mouse_on && on_prompt < 0 ? tab_at(x, y) : -1;
+                on_tab = t >= 0; if (on_tab) g_tab_goal = t;
+                else if (g_mouse_on && on_prompt < 0) on_tab = control_press(x, y);
+                drag = g_mouse_on && !island && !panmode && on_prompt < 0 && !on_tab && dialog_buttons() && dialog_beside(x, y);
                 if (getenv("TOMO_MOUSE_DEBUG")) printf("mouse: press at %.0f,%.0f: prompt button %d%c", x, y, on_prompt, 10); }
-            if (!(b & 1)) on_prompt = -1;
-            InterlockedExchange(&g_on_prompt, on_prompt >= 0);
+            if (!(b & 1)) { on_prompt = -1; on_tab = 0; }
+            InterlockedExchange(&g_on_prompt, on_prompt >= 0 || on_tab);
             pb = b;
             if (g_mouse_on && on_prompt >= 0) { if (held++ < 4) *buttons |= 1ull << on_prompt; }
-            else if (g_mouse_on) { if ((b & 1) && !island && !panmode && dialog_click_ok(x, y)) *buttons |= 1ull << BTN_A; }
+            else if (g_mouse_on) { if ((b & 1) && !on_tab && !island && !panmode && dialog_click_ok(x, y)) *buttons |= 1ull << BTN_A; }
             if (g_mouse_on && (b & 2)) *buttons |= 1ull << BTN_B; }
-        if (g_mouse_on && island && (b & 4) && moved && !*rx) { int v = (int)((x - px_was) * STICK_MAX / 10.0f); *rx = v > STICK_MAX ? STICK_MAX : v < -STICK_MAX ? -STICK_MAX : v; }
+        if (g_mouse_on && (((island || dialog_buttons()) && (b & 4)) || drag) && moved && !*rx) { int v = (int)((x - px_was) * STICK_MAX / 10.0f); *rx = v > STICK_MAX ? STICK_MAX : v < -STICK_MAX ? -STICK_MAX : v; }
     }
+    tabs_step(buttons);
+    if ((g_push_x || g_push_y) && !*lx && !*ly) { if (GetTickCount() - (DWORD)g_push_tick < 25) { *lx = (int)g_push_x * STICK_MAX; *ly = (int)g_push_y * STICK_MAX; } else { InterlockedExchange(&g_push_x, 0); InterlockedExchange(&g_push_y, 0); } }
     if (wheel && !zoom && !flick && !input_held()) {
         if (free_hand) { zoom_dir = wheel > 0 ? 1 : -1; zoom = 6; }      /* the free hand (the island): the camera's zoom, the right stick up / down */
         else if (dialog_buttons()) InterlockedExchangeAdd(&g_dlg_wheel, wheel);

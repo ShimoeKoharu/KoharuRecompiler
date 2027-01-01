@@ -83,6 +83,9 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mferror.h>
+#ifdef __MINGW32__      /* in its library, not in its headers */
+STDAPI MFCreateMFByteStreamOnStream(IStream *, IMFByteStream **);
+#endif
 #include <shlwapi.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -69,7 +69,6 @@ namespace {
 
 /* ------------------------------------------------------------------ paths */
 fs::path g_self, g_work, g_build, g_repo, g_ini, g_pads_ini, g_launcher_ini, g_userdata, g_saves, g_cache, g_exe, g_play_exe;
-const wchar_t* const kReleases = L"https://github.com/josiahg2502-glitch/TomodachiLife-recomp/releases";      // the player's download
 
 void paths_init() {
     wchar_t p[MAX_PATH];
@@ -571,7 +570,7 @@ const std::vector<Option>& options() {
     static const std::vector<Option> o = {
         {"DISPLAY", "window", "windowed", {{"windowed", "Window"}, {"borderless", "Borderless"}, {"fullscreen", "Fullscreen"}}},
         {"WINDOW SIZE", "size", "1280x720", {{"1280x720", "1280 x 720"}, {"1600x900", "1600 x 900"}, {"1920x1080", "1920 x 1080"}, {"2560x1440", "2560 x 1440"}, {"3840x2160", "3840 x 2160"}}},
-        {"RESOLUTION", "resolution_scale", "1.0", {{"0.5", "540p"}, {"0.6667", "720p"}, {"1.0", "1080p"}, {"1.5", "1620p"}, {"2.0", "4K"}, {"3.0", "3240p"}}},
+        {"RESOLUTION", "resolution_scale", "1.3333", {{"0.5", "540p"}, {"0.6667", "720p"}, {"1.0", "1080p"}, {"1.3333", "1440p"}, {"1.5", "1620p"}, {"2.0", "4K"}, {"3.0", "3240p"}}},
         // as the game's PC Settings (menu.cpp) since 2026-11-01: 16:9 by default, no fixed 21:9 / 32:9 (the game reads them as 16:9)
         {"WIDESCREEN", "widescreen", "off", {{"off", "Off (16:9)"}, {"auto", "Fit the screen (up to 21:9)"}}},
         {"FRAME RATE", "frame_rate", "60", {{"60", "60 fps"}, {"auto", "60 fps, 30 when the PC falls behind"}, {"30", "30 fps (as on the console)"}}},
@@ -1398,7 +1397,7 @@ private:
         launch_error_.clear();
         if (!installed() || outdated()) {      // the install (or the update), here; else (the runtime package unpacked alone) the release page
             if (can_install()) start_setup();
-            else ShellExecuteW(nullptr, L"open", kReleases, nullptr, nullptr, SW_SHOWNORMAL);
+            else launch_error_ = "open KoharuRecompiler.cmd to install the game";
             return;
         }
         if (!game_ok()) { choose_game(true); return; }
@@ -1572,11 +1571,11 @@ private:
         font_.draw(r_, x, y, fit(line, px, layout_.w * 0.6f), px, c);
         if (exit_code_ != 0 && !game_running()) detail = exit_reason_;
         else if (!installed() && !can_install())
-            detail = "Press PLAY and download Tomodachi Life PC Setup.exe from the release page.";
+            detail = "Open KoharuRecompiler.cmd to install the game.";
         else if (!installed()) detail = "It builds the game on this PC from your own game files and keys: about 40 minutes, once.";
         else if (selected_ == kGame) detail = game_dir_.string();
         else if (ready()) detail = std::string("Nintendo Switch \x7f Living the Dream \x7f ") + (save_size_ ? "Island saved " + save_when_ : std::string("New island")) +
-                                   " \x7f " + (gfx_.get("resolution_scale", "1.0") == "2.0" ? "4K" : gfx_.get("resolution_scale", "1.0") == "1.0" ? "1080p" : gfx_.get("resolution_scale", "1.0") + "x");
+                                   " \x7f " + [&] { std::string r = gfx_.get("resolution_scale", "1.3333"); return r == "2.0" ? std::string("4K") : r == "1.3333" ? std::string("1440p") : r == "1.0" ? std::string("1080p") : r + "x"; }();
         else detail = "Needs your own dump of the game: exefs\\ and romfs\\ in one folder";
         draw_line(x, y + H * 0.048f, fit(detail, px * 0.8f, layout_.w * 0.62f), px * 0.8f, kDim);
     }

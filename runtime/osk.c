@@ -606,6 +606,11 @@ static HFONT font_px(int px, int heavy) {
     return g_fc[slot].f;
 }
 #endif
+/* the help line: a button, or on the keyboard the key that does it, and what it does; each can be clicked (osk_inline_step) */
+enum { H_TYPE, H_DEL, H_SPACE, H_SYM, H_OK, H_CANCEL, H_N };
+int nnpad_glyph_style(void);                       /* nnpad_sdl.c: 2 = player 1 is on the keyboard */
+static int g_hint_x[H_N][2];                       /* where each was drawn, 1920 x 1080 units (empty: not shown) */
+static int g_hint_style;
 #define IK_KEY RGB(1, 254, 1)                      /* the transparent part of the picture (no drawing produces it) */
 /* The keyboard panel at the bottom of a w x h picture (design units: 1920 x 1080, s = w / 1920), into g_idc. */
 static void draw_inline(const Osk *k, int w, int h) {
@@ -619,16 +624,23 @@ static void draw_inline(const Osk *k, int w, int h) {
     g_dc = g_idc;                                  /* rbox / text draw into g_dc */
     fill(0, 0, w, h, IK_KEY);
     rbox(U(60), h - U(592), U(1800), U(568), U(60), panel, rim, U(6) > 1 ? U(6) : 1);
-    /* the help line: a button and what it does */
+    const int keys = g_hint_style == 2;            /* (typing is the keyboard itself: only the keys that do something else) */
+    static const struct { const wchar_t *b, *what; } khint[] = {{NULL, NULL}, {L"Backspace", L"Delete"}, {NULL, NULL}, {NULL, NULL}, {L"Enter", L"OK"}, {L"Esc", L"Cancel"}};
     static const struct { const wchar_t *b, *what; } hint[] = {{L"A", L"Type"}, {L"B", L"Delete"}, {L"Y", L"Space"}, {L"X", L"Symbols"}, {L"+", L"OK"}, {L"\x2212", L"Cancel"}};
     int hx = U(1820), hy = h - U(566), hs = U(40);
     for (int i = (int)(sizeof hint / sizeof hint[0]) - 1; i >= 0; i--) {
+        g_hint_x[i][0] = g_hint_x[i][1] = 0;
+        if (keys && !khint[i].b) continue;
         int tw = text_w(font_px(U(30), 0), hint[i].what, (int)wcslen(hint[i].what));
+        g_hint_x[i][1] = (int)((hx + U(10)) / s);
         hx -= tw;
         text(font_px(U(30), 0), soft, hx, hy, tw + U(4), hs, hint[i].what, -1, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        hx -= U(8) + hs;
-        rbox(hx, hy, hs, hs, hs, ink, ink, 1);
-        text(font_px(U(26), 1), white, hx, hy, hs, hs, hint[i].b, -1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        const wchar_t *b = keys ? khint[i].b : hint[i].b;
+        int bw = keys ? text_w(font_px(U(24), 1), b, (int)wcslen(b)) + U(20) : hs;      /* a key cap as wide as its name, or the button's disc */
+        hx -= U(8) + bw;
+        rbox(hx, hy, bw, hs, keys ? U(14) : hs, ink, ink, 1);
+        text(font_px(U(keys ? 24 : 26), 1), white, hx, hy, bw, hs, b, -1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        g_hint_x[i][0] = (int)((hx - U(10)) / s);
         hx -= U(34);
     }
     static const wchar_t *const pname[3] = {L"abc", L"ABC", L"#+="};
@@ -667,6 +679,7 @@ int osk_inline_open(const wchar_t *initial, int max_len) {      /* game thread (
     memset(&g_in_pad, 0, sizeof g_in_pad);
     g_in_pad.prev = nnhid_menu_buttons();
     EnterCriticalSection(&g_lock); g_qn = 0; LeaveCriticalSection(&g_lock);
+    g_hint_style = nnpad_glyph_style();
     g_in_open = 1; g_in_ver++;
     InterlockedExchange(&g_on, 1);                 /* the window's keys come here, the game gets none */
     return 1;
@@ -698,10 +711,22 @@ int osk_inline_step(wchar_t *text_out, int cap, int *len, int *cursor) {
             int hit = inline_hit(mx * 1.5, my * 1.5, &r, &c), click = (mb & 1) && pb >= 0 && !(pb & 1);
             if (hit && (mx != px || my != py || click) && (g_in.row != r || g_in.col != c)) { g_in.row = r; g_in.col = c; changed = 1; }
             if (hit && click) { g_in.note = NULL; press(&g_in, &done, &result); changed = 1; }
+            const float ux = mx * 1.5f, uy = my * 1.5f;
+            if (!hit && click && uy >= 1080 - 576 && uy < 1080 - 516)      /* the help line */
+                for (int i = H_DEL; i < H_N; i++) if (ux >= g_hint_x[i][0] && ux < g_hint_x[i][1]) {
+                    g_in.note = NULL; changed = 1;
+                    if (i == H_DEL) del_back(&g_in);
+                    else if (i == H_SPACE) ins(&g_in, L' ');
+                    else if (i == H_SYM) { g_in.page = g_in.page == 2 ? 0 : 2; g_in.shift_once = 0; }
+                    else if (i == H_OK) { if (try_ok(&g_in)) done = result = 1; }
+                    else { done = 1; result = 0; }
+                }
             if ((mb & 2) && pb >= 0 && !(pb & 2)) { g_in.note = NULL; del_back(&g_in); changed = 1; }
             px = mx; py = my; pb = mb;
         } else pb = -1;                             /* (a button already down when the mouse comes in does not click) */
     }
+    int style = nnpad_glyph_style();
+    if (style != g_hint_style) { g_hint_style = style; g_in_ver++; }      /* (a pad came or went) */
     if (changed) g_in_ver++;
     int n = g_in.len < cap - 1 ? g_in.len : cap - 1;
     memcpy(text_out, g_in.text, (size_t)n * sizeof(wchar_t)); text_out[n] = 0;

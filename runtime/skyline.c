@@ -372,7 +372,9 @@ static void sky_run_inline(Ctx *c, SkyInline *e) {
     }
 }
 /* the re-lifted code calls this before the instruction at pc (game_shim.c / nro_shim.c host interface) */
+int mod_points_run(Ctx *c, uint64_t addr);             /* tomo.c */
 void sky_site_inline(Ctx *c, uint64_t pc) {
+    if (pc >> 32 == 0x71) { mod_points_run(c, pc); return; }      /* main's own code: the mod points (this game has no Skyline plugins) */
     if (pc >> 56 == 0xfe) {                       /* diagnosis: a mark a hand-edited lifted function calls with 0xfe<<56 | address */
         static uint64_t seen[8192]; static long long from = -1;      /* TOMO_MARK_FROM=<frame>: each address once, from that frame */
         long long display_frame_count(void);

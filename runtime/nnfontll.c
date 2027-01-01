@@ -783,6 +783,148 @@ static void ps_path(Path *path, int which) {     /* path: the letter icon's outl
     }
 }
 
+/* ---- keyboard keys in the button icons (the player uses the keyboard: nnpad_glyph_style 2) ----
+ * A prompt's icon (U+E0E0.. A B X Y L R ZL ZR + -, the sticks U+E100..E102, pressed in U+E103..E105) becomes the key bound to that button
+ * (controllers.ini [keyboard], the first key of the target): a key cap of the icon's size and place with the key's letter
+ * cut out of it, as the button's letter is cut out of its disc, in the game's own rounded letters (Seurat Capie, the font
+ * its icons are lettered in). Wide keys get the sign printed on them (Enter, Space, Backspace, Tab, Shift, the arrows). A
+ * stick is its four keys. A button no key is bound to keeps its icon. */
+int nnpad_kb_vk(int target);                      /* nnpad_sdl.c: the targets' order A B X Y LS RS L R ZL ZR + - d-pad(4) L stick(left up right down) R stick(4) */
+static int key_target(const FontData *f, uint32_t code) {      /* the target an icon stands for; 16 / 20: a stick's four; -1: not one of these icons */
+    static const int8_t face[8] = {0, 1, 2, 3, 6, 7, 8, 9};
+    if (!f->shared && !strstr(f->name, "TCExt")) return -1;
+    if (code >= 0xe0e0u && code <= 0xe0e7u) return face[code - 0xe0e0u];
+    if (code >= 0xe0a0u && code <= 0xe0a7u) return face[code - 0xe0a0u];
+    if (code == 0xe0efu || code == 0xe0b3u) return 10;
+    if (code == 0xe0f0u || code == 0xe0b4u) return 11;
+    if (!f->shared && (code == 0xe100u || code == 0xe101u)) return 16;
+    if (!f->shared && code == 0xe102u) return 20;
+    if (!f->shared && (code == 0xe103u || code == 0xe104u)) return 4;      /* a stick pressed in */
+    if (!f->shared && code == 0xe105u) return 5;
+    return -1;
+}
+static const char *key_text(int vk, char *b) {    /* what is printed on the key; "\1".."\x8": a sign (key_sign); NULL: not known */
+    static const struct { int vk; const char *s; } t[] = {
+        {VK_RETURN, "\1"}, {VK_SPACE, "\2"}, {VK_BACK, "\3"}, {VK_TAB, "\4"}, {VK_LEFT, "\5"}, {VK_UP, "\6"}, {VK_RIGHT, "\7"}, {VK_DOWN, "\x8"},
+        {VK_SHIFT, "Shift"}, {VK_ESCAPE, "Esc"}, {VK_CONTROL, "Ctrl"}, {VK_MENU, "Alt"}, {VK_PRIOR, "PgUp"}, {VK_NEXT, "PgDn"},
+        {VK_OEM_PLUS, "="}, {VK_OEM_MINUS, "-"}, {VK_ADD, "+"}, {VK_SUBTRACT, "-"}, {0xbc, ","}, {0xbe, "."}, {0xbf, "/"}, {0xba, ";"}, {0xde, "'"}, {0xdb, "["}, {0xdd, "]"}, {0xdc, "\\"}, {0xc0, "`"}};
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) { b[0] = (char)vk; b[1] = 0; return b; }
+    if (vk >= VK_F1 && vk <= VK_F12) { snprintf(b, 8, "F%d", vk - VK_F1 + 1); return b; }
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) { b[0] = (char)('0' + vk - VK_NUMPAD0); b[1] = 0; return b; }
+    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) if (t[i].vk == vk) return t[i].s;
+    return NULL;
+}
+static void key_stroke(Path *p, double cx, double cy, double r, const double (*pt)[2], int n, int turn) {      /* a line with round ends through n points (units of r), turned by quarters */
+    const double w = .1 * r;
+    for (int i = 0; i + 1 < n; i++) {
+        double q[2][2];
+        for (int k = 0; k < 2; k++) {
+            double x = pt[i + k][0], y = pt[i + k][1], t;
+            for (int j = 0; j < turn; j++) { t = x; x = y; y = -t; }      /* clockwise */
+            q[k][0] = cx + r * x; q[k][1] = cy + r * y;
+        }
+        double a = atan2(q[1][1] - q[0][1], q[1][0] - q[0][0]);
+        for (int e = 1; e >= 0; e--)                                    /* counter-clockwise: the far end's half circle, then the near end's */
+            for (int k = 0; k <= 8; k++) { double g = a + (e ? -1.5707963267948966 : 1.5707963267948966) + k * 3.141592653589793 / 8; path_point(p, q[e][0] + w * cos(g), q[e][1] + w * sin(g)); }
+        path_close(p);
+    }
+}
+static void key_sign(Path *p, int sign, double cx, double cy, double r) {
+    static const double enter[3][2] = {{.46, .42}, {.46, -.1}, {-.42, -.1}}, enter_h[3][2] = {{-.16, .17}, {-.44, -.1}, {-.16, -.37}};
+    static const double space[4][2] = {{-.5, .12}, {-.5, -.2}, {.5, -.2}, {.5, .12}};
+    static const double shaft[2][2] = {{.46, 0}, {-.42, 0}}, head[3][2] = {{-.12, .32}, {-.46, 0}, {-.12, -.32}};
+    static const double tab[2][2] = {{.3, 0}, {-.46, 0}}, tab_h[3][2] = {{.02, .3}, {.3, 0}, {.02, -.3}}, tab_b[2][2] = {{.5, .34}, {.5, -.34}};
+    if (sign == 1) { key_stroke(p, cx, cy, r, enter, 3, 0); key_stroke(p, cx, cy, r, enter_h, 3, 0); }
+    else if (sign == 2) key_stroke(p, cx, cy, r, space, 4, 0);
+    else if (sign == 4) { key_stroke(p, cx, cy, r, tab, 2, 0); key_stroke(p, cx, cy, r, tab_h, 3, 0); key_stroke(p, cx, cy, r, tab_b, 2, 0); }
+    else { int turn = sign == 3 ? 0 : sign - 5; key_stroke(p, cx, cy, r, shaft, 2, turn); key_stroke(p, cx, cy, r, head, 3, turn); }      /* backspace, left, up, right, down */
+}
+static FontData *key_font(void) {                 /* the game's lettering (the boldest), else any font with letters */
+    FontData *best = NULL;
+    int bs = 0;
+    EnterCriticalSection(&g_lock);
+    for (int i = 0; i < g_fontdata_count; i++) {
+        FontData *f = &g_fontdata[i];
+        int s = !map_char(f, 'A') || !map_char(f, 'q') ? 0 : strstr(f->name, "SeuratCapie-EB") ? 4 : strstr(f->name, "SeuratCapie") ? 3 : strstr(f->name, "Rodin") ? 2 : 1;
+        if (s > bs) { bs = s; best = f; }
+    }
+    LeaveCriticalSection(&g_lock);
+    return best;
+}
+static void key_letters(Path *p, const char *t, double cx, double cy, double r) {      /* a letter as large as the button's, a word as wide as the cap lets it */
+    FontData *f = key_font();
+    if (!f) return;
+    const int32_t m[4] = {256 << 16, 0, 0, 256 << 16};      /* drawn large, then set to size: the curves stay smooth */
+    Path w;
+    double x = 0, x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+    memset(&w, 0, sizeof w);
+    for (const char *c = t; *c; c++) {
+        uint32_t g = map_char(f, (uint8_t)*c);
+        int from = w.n;
+        glyph_path(f, g, m, &w);
+        for (int i = from; i < w.n; i++) w.p[i].x += x;
+        x += 256.0 * advance_units(f, g) / f->upem;
+    }
+    for (int i = 0; i < w.n; i++) {
+        if (w.p[i].x < x0) x0 = w.p[i].x;
+        if (w.p[i].x > x1) x1 = w.p[i].x;
+        if (w.p[i].y < y0) y0 = w.p[i].y;
+        if (w.p[i].y > y1) y1 = w.p[i].y;
+    }
+    if (w.n && x1 > x0) {
+        double k = 1.02 * r / (256 * .74), wide = t[1] ? 1.5 * r : 1.25 * r;      /* .74: a capital's height in the em */
+        if ((x1 - x0) * k > wide) k = wide / (x1 - x0);
+        for (int c = 0, from = 0; c < w.contours; from = w.end[c++]) {
+            for (int i = from; i < w.end[c]; i++) path_point(p, cx + (w.p[i].x - (x0 + x1) / 2) * k, cy + (w.p[i].y - (y0 + y1) / 2) * k);
+            path_close(p);
+        }
+    }
+    free(w.p); free(w.end);
+}
+static void key_cap(Path *cap, Path *label, double cx, double cy, double r, const char *t) {
+    const double h = .95 * r, c = .3 * r;          /* half the side, the corner's radius */
+    for (int q = 0; q < 4; q++) {
+        double ox = cx + (q == 0 || q == 3 ? h - c : c - h), oy = cy + (q < 2 ? h - c : c - h);
+        for (int k = 0; k <= 8; k++) { double g = (q + k / 8.0) * 1.5707963267948966; path_point(cap, ox + c * cos(g), oy + c * sin(g)); }
+    }
+    path_close(cap);
+    if (t[0] <= 8) key_sign(label, t[0], cx, cy, r); else key_letters(label, t, cx, cy, r);
+}
+/* path: the icon's outline. Returns 1 and the picture in g when the icon is a key now. */
+static int key_icon(const FontData *f, uint32_t code, const Path *path, Gray *g) {
+    int t = nnpad_glyph_style() == 2 ? key_target(f, code) : -1, n = t >= 16 ? 4 : 1;
+    const char *s[4];
+    char b[4][8];
+    if (t < 0 || !path->n) return 0;
+    for (int i = 0; i < n; i++) if (!(s[i] = key_text(nnpad_kb_vk(t + i), b[i]))) return 0;
+    double x0 = path->p[0].x, x1 = x0, y0 = path->p[0].y, y1 = y0;
+    for (int i = 1; i < path->n; i++) {
+        if (path->p[i].x < x0) x0 = path->p[i].x;
+        if (path->p[i].x > x1) x1 = path->p[i].x;
+        if (path->p[i].y < y0) y0 = path->p[i].y;
+        if (path->p[i].y > y1) y1 = path->p[i].y;
+    }
+    double cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, r = (x1 - x0) / 2;
+    Path cap, label;
+    Gray l;
+    memset(&cap, 0, sizeof cap); memset(&label, 0, sizeof label);
+    if (n == 1) key_cap(&cap, &label, cx, cy, r, s[0]);
+    else {                                         /* left, up, right, down: as the keys lie on the keyboard */
+        static const double at[4][2] = {{-.72, -.37}, {0, .37}, {.72, -.37}, {0, -.37}};
+        for (int i = 0; i < 4; i++) key_cap(&cap, &label, cx + at[i][0] * r, cy + at[i][1] * r, r * .36, s[i]);
+    }
+    rasterise(&cap, g);
+    rasterise(&label, &l);
+    for (int y = 0; l.bits && g->bits && y < l.h; y++) for (int x = 0; x < l.w; x++) {      /* the label is cut out */
+        int gx = x + l.lo_x - g->lo_x, gy = y + g->hi_y - l.hi_y;
+        if (gx < 0 || gy < 0 || gx >= g->w || gy >= g->h) continue;
+        uint8_t *d = &g->bits[gy * g->w + gx];
+        *d = (uint8_t)(*d * (255 - l.bits[y * l.w + x]) / 255);
+    }
+    free(l.bits); free(cap.p); free(cap.end); free(label.p); free(label.end);
+    return 1;
+}
+
 /* Builds a glyph map (malloc) for a character; never NULL unless memory runs out. */
 static uint8_t *make_glyphmap(Engine *e, uint32_t code, unsigned type) {
     FontData *f = current(e);
@@ -804,7 +946,7 @@ static uint8_t *make_glyphmap(Engine *e, uint32_t code, unsigned type) {
         glyph_path(f, glyph, e->scale, &path);
         if (home) home_path(&path);
         else if (ps_button(f, code)) ps_path(&path, (int)(code & 3));
-        rasterise(&path, &g);
+        if (!key_icon(f, code, &path, &g)) rasterise(&path, &g);
         free(path.p);
         free(path.end);
         if (e->flags & (FLAG_OUTLINED_FILLED | FLAG_OUTLINED_UNFILLED)) outline_effect(&g, e->outline, (e->flags & FLAG_OUTLINED_UNFILLED) != 0);

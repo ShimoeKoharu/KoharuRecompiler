@@ -14,3 +14,6 @@ build_location.txt
 
 # graphify knowledge-graph output (local tool)
 graphify-out/
+
+# shortcuts with this PC's paths, made by the installer
+/*.desktop

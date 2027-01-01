@@ -6,7 +6,10 @@ Writes <dump>/exefs/ (the ExeFS of the update's Program NCA, or the base game's 
 main.npdm) and <dump>/romfs/ (the base RomFS with the update applied, romfs_extract.py). With --firmware, the system fonts of a firmware dump go to
 <dump>/sysdata/fonts (fw_fonts.py). The base game may be a cartridge image (.xci) or an .nsp; so may the update. Keys
 come from ~/.switch/prod.keys (and pycryptodome is needed), as for the other tools here. Nothing is written anywhere else.
+The packages are checked first (package_check.py), and <dump> gets its name only when it is complete; it must not exist yet
+(--exefs-only writes into the folder as it is).
 """
+import contextlib
 import os
 import struct
 import subprocess
@@ -14,6 +17,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import package_check as check  # noqa: E402
 import romfs_extract as rx  # noqa: E402
 
 
@@ -46,30 +50,45 @@ def main():
         print(__doc__)
         return 1
     base_path, update_path, out = (args[0], args[1], args[2]) if len(args) >= 3 else (args[0], None, args[1])
+    if update_path and os.path.exists(update_path) and os.path.samefile(base_path, update_path):
+        update_path = None                            # the base game given twice (docs/DEVELOPMENT.md): the base game alone
     firmware = sys.argv[sys.argv.index('--firmware') + 1] if '--firmware' in sys.argv else None
     base = rx.Nca(rx.open_package(base_path))
     update = rx.Nca(rx.open_package(update_path)) if update_path else None
-    def patch(n):                                     # an update's program NCA has a patch (BKTR) RomFS; the game's has not
-        try:
-            return n.section(0)['crypto'] == 4
-        except StopIteration:
-            return False
-    if update and patch(base) and not patch(update):  # given the other way round (both carry the game's program id)
+    for path, nca in ((base_path, base), (update_path, update)):
+        if nca and check.nca_kind(nca) == 'other':
+            raise SystemExit('%s is another title, not Tomodachi Life: Living the Dream' % path)
+
+    def patch(n):
+        return check.nca_kind(n) == 'update'
+    if update and patch(base) and not patch(update):  # given the other way round
         print('base and update were given the other way round: swapped')
         base, update = update, base
     if not update and patch(base):
         raise SystemExit('%s is an update, not the game itself: give the base game too (base first, then the update)' % base_path)
+    if update and patch(base):
+        raise SystemExit('both files are updates: give the game itself and one update')
+    if update and not patch(update):
+        raise SystemExit('neither file is an update: give the game itself, and the update 1.0.4 if you have it')
     for label, nca in (('base', base), ('update', update)):
         if nca:
             print('%-6s %s  program NCA %s, title %016x' % (label, type(nca.nsp).__name__.upper(), nca.name,
                                                            struct.unpack('<Q', nca.header[0x210:0x218])[0]))
-    extract_exefs(update or base, os.path.join(out, 'exefs'))
-    if '--exefs-only' not in sys.argv:
-        rx.extract(base, update, os.path.join(out, 'romfs'))
-    if firmware:
-        r = subprocess.run([sys.executable, os.path.join(HERE, 'fw_fonts.py'), firmware, os.path.join(out, 'sysdata', 'fonts')])
-        if r.returncode:                      # the fonts are optional (open-source fonts are used without them): never stop the dump
-            print('note: the system fonts could not be read from %s (code %d): the open-source fonts are used' % (firmware, r.returncode))
+    exefs_only = '--exefs-only' in sys.argv
+    if not exefs_only and os.path.lexists(out):
+        raise SystemExit('%s already exists: choose another folder, or remove it first' % out)
+    for nca in (base, update):
+        if nca:
+            print('checking %s for damage ...' % nca.name, flush=True)
+            check.verify_nca(nca.nsp, nca.name)
+    with contextlib.nullcontext(out) if exefs_only else check.finished_dir(out) as tmp:
+        extract_exefs(update or base, os.path.join(tmp, 'exefs'))
+        if not exefs_only:
+            rx.extract(base, update, os.path.join(tmp, 'romfs'))
+        if firmware:
+            r = subprocess.run([sys.executable, os.path.join(HERE, 'fw_fonts.py'), firmware, os.path.join(tmp, 'sysdata', 'fonts')])
+            if r.returncode:                  # the fonts are optional (open-source fonts are used without them): never stop the dump
+                print('note: the system fonts could not be read from %s (code %d): the open-source fonts are used' % (firmware, r.returncode))
     print('dump folder ready: python scripts/setup.py --dump "%s"' % os.path.abspath(out))
     return 0
 

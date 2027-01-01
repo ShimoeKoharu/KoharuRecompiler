@@ -1,4 +1,14 @@
-# TomodachiLife-recomp: development log
+# Development log
+
+The original project's log (TomodachiLife-recomp), with what KoharuRecompiler added. Issue numbers in it are the original project's.
+
+## Building by hand
+
+`python scripts/setup.py --dump <folder with exefs\ and romfs\>` builds everything from a dump folder, with LLVM/clang 9 and either the prebuilt
+runtime (`--runtime <zip>`) or the MSVC Build Tools; `--target linux` is the Linux build. `--help` lists the steps and options.
+`tools/extract/dump_folder.py <base> [<update>] <folder>` makes that folder from your packages.
+
+## What it is
 
 Static recompilation of *Tomodachi Life: Living the Dream* (Switch, title 010051F0207B2000, v0) to a native PC
 program, built on the tools and runtime of [ssbu-recomp](../ssbu-recomp) (OpenSmash-Ultimate).
@@ -210,6 +220,28 @@ picks this up:
   (`nvn_vk_draw.c`) holds the render thread at the present, which holds the game, and makes a new surface on return.
 - **Resolution scale:** 2D and array colour targets of a screen-class size scale with their depth target. `resolution_scale`
   below 1.0 is what shows a mismatch at once: the pass overruns the depth image and the device is lost.
+- **A picture drawn in one pass and sampled in the next** needs the barrier of `vt_attach` (`nvn_vk_draw.c`, `VTex.drawn`): without
+  it one invalid pixel now and then landed in the island's sky reflection cube, was smeared over it, and everything that
+  reflects the sky went white from then on.
+- **What is under the hand on the island** is read back from the game's 63x63 pick target (`pk_note`, `nvn_front_pick`).
+- **Temporal upscaler:** `nvn_vk_temporal.c` (`SSBU_VK_TEMPORAL=0|1` wins over graphics.ini). The camera block is the 2,496-byte vertex uniform
+  buffer (rows: view at 0, view-projection at 48, projection at 112; the previous frame's view at 336 and view-projection at 384). The
+  world ends at the one full-screen draw that samples the scene and the 480x272 bloom; the menus follow into the same image. Exit line:
+  how many frames were rebuilt and how many drawn in full size (no such draw in them: menu screens).
+- **The other upscalers** share its inputs (colour, depth, motion, jitter) through `upscalers.h`: `up_ffx.cpp` (FSR 2 and 3, AMD's source in
+  `third_party/fidelityfx`; `scripts/gen_ffx_shaders.py` makes its shaders), `up_fsr4.cpp` (AMD's DLL, Windows), `up_dlss.c` (NVIDIA's driver and
+  the player's DLSS file; nothing of NVIDIA's is in the source, because its licence does not go with the GPL). `SSBU_VK_TEMPORAL=<n>` picks one:
+  1 temporal, 3 FSR 2, 4 FSR 3, 5 FSR 4, 6 DLSS. One that cannot start logs why and Temporal takes over. Test: `SSBU_VK_SHIFT=-1` turns the
+  jitter's sign round; the picture must get worse.
+- **The Windows download from Linux:** `scripts/make_public.py` (its docstring lists what it needs: llvm-mingw, the glslang source, SDL's VC package,
+  FFmpeg's headers) runs `make_release.py --mingw` and packs the project with the programs into `KoharuRecompiler-Windows-<version>.zip`. Both
+  refuse a file of the game and a path or name of the PC. The package must be made again after any change in `runtime` or `tools`: the
+  installer checks that it belongs to the source beside it.
+- **Upscaling, sharpening, frame generation:** `nvn_vk_post.c`. Tests: `TOMO_REFRESH=<Hz>`, `TOMO_FG_SHOT=<shown picture>`,
+  `TOMO_MENU_PAGE=window` with `TOMO_MENU_TEST=<frame>` and `stats_overlay = on` (the window's picture), `=framegen` (on / off).
+- **The installer window:** `scripts/installer_gui.py` draws it, `scripts/installer_core.py` holds what it checks, starts and reads
+  (tests: `tests/test_installer_core.py`). It runs `scripts/linux/install.sh --yes` or, on Windows, `scripts/install.py --progress-json
+  --no-self-update`. Standard library only, because it opens before anything is installed.
 - **Test sequences:** `SSBU_SEQ="600:Z @untilmark:island:Z/200 <polls>"` reaches the island; `TOMO_ISLE_GOTO="<poll>:x,z ..."` glides
   its camera (the hand must be up: `150:l/2` steps keep it up); `TOMO_MOUSE_TEST`, `TOMO_SAVE_TEST=<poll>`, `TOMO_MENU_TEST=<frame>`.
 - **Audio:** `TOMO_AUDIOLOG=5` logs every voice's gain ten times a second and the first samples of each sound (searching those

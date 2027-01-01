@@ -42,6 +42,14 @@ int gfx_mouse(void) { gfx_options(); return g_gfx_mouse; }
 static int g_gfx_fast_menus;                        /* fast_menus = off 0 | on 1: the fast-forward clock at 2x on loading screens and in menus (tomo.c) */
 int gfx_fast_menus(void) { gfx_options(); return g_gfx_fast_menus; }
 void gfx_fast_menus_set(int on) { gfx_options(); g_gfx_fast_menus = on != 0; }
+static int g_gfx_upscaler = 1, g_gfx_fg; static float g_gfx_sharp;      /* nvn_vk_post.c; all three can change while the game runs */
+int gfx_upscaler(void) { gfx_options(); return g_gfx_upscaler; }      /* UP_* of upscalers.h; from 2 on (nvn_vk_temporal.c) from the next start */
+void gfx_upscaler_set(int v) { gfx_options(); g_gfx_upscaler = v < 0 || v >= GFX_UPSCALERS ? 0 : v; }
+const char *const gfx_upscaler_ini[GFX_UPSCALERS] = {"off", "fsr", "temporal", "fsr2", "fsr3", "fsr4", "dlss"};
+float gfx_sharpness(void) { gfx_options(); return g_gfx_sharp; }      /* 0 (off) .. 1 */
+void gfx_sharpness_set(float v) { gfx_options(); g_gfx_sharp = v > 0 ? (v < 1 ? v : 1) : 0; }
+int gfx_frame_generation(void) { gfx_options(); return g_gfx_fg; }
+void gfx_frame_generation_set(int on) { gfx_options(); g_gfx_fg = on != 0; }
 void gfx_mouse_set(int on) { gfx_options(); g_gfx_mouse = on != 0; }
 static float g_gfx_wide;                                   /* widescreen = off 0 | auto -1 (user 2026-11-01: 16:9 by default; no fixed 21:9 / 32:9) */
 float gfx_widescreen(void) { gfx_options(); return g_gfx_wide; }
@@ -55,7 +63,7 @@ static const char *const k_default_ini =
 "; Every value below is the default; the defaults draw exactly what the game draws on the console.\r\n"
 "\r\n"
 "; renderer = auto | always_vulkan | opengl\r\n"
-";   auto: OpenGL on an NVIDIA graphics card, Vulkan on every other card (the default). always_vulkan, opengl: that one on any card.\r\n"
+";   auto: OpenGL on an NVIDIA graphics card, Vulkan on every other card and for the upscalers from temporal on (the default). always_vulkan, opengl: that one on any card.\r\n"
 "renderer = auto\r\n"
 "\r\n"
 "; window = windowed | borderless | fullscreen\r\n"
@@ -115,14 +123,15 @@ static const char *const k_default_ini =
 ";   1920x1080 window texture, so this alone does not lower the render size; kept for study, leave it at docked.\r\n"
 "console_mode = docked\r\n"
 "\r\n"
-"; resolution_scale = 1.0\r\n"
+"; resolution_scale = 1.3333\r\n"
 /* PR #8 (stephenjayakar): the range goes above 1.0 (supersampling); capped at 2.0 here (review 2026-10-16), strong GPUs only */
-";   Internal resolution scale, 0.25 to 2.0 on Vulkan, 0.5 to 3.0 on OpenGL. 1.0 = the game's 1920x1080. 0.75 = 1440x810,\r\n"
+";   Internal resolution scale, 0.25 to 2.0 on Vulkan, 0.5 to 3.0 on OpenGL. 1.0 = the game's 1920x1080. 1.3333 = 2560x1440 (the\r\n"
+";   default: sharper edges on a 1080p screen too). 0.75 = 1440x810,\r\n"
 ";   0.5 = 960x540: the main switch for a weak GPU. The whole picture is drawn smaller, the 2D interface too (it gets\r\n"
 ";   softer), and is scaled to the window size. Above 1.0 it is drawn larger (strong GPUs only: GPU time and memory grow\r\n"
 ";   with the square): 1.5 = 2880x1620, 2.0 = 3840x2160 (a 4K screen pixel for pixel); a picture more than twice the\r\n"
 ";   window is reduced to it in 2:1 steps (supersampling). Details and limits: plan\\phases\\O1_options.md.\r\n"
-"resolution_scale = 1.0\r\n"
+"resolution_scale = 1.3333\r\n"
 "\r\n"
 "; anisotropic_filtering = game | 2 | 4 | 8 | 16      (Vulkan)\r\n"
 ";   game: each texture sampler keeps the value the game gave it. A number: at least that much on every sampler that\r\n"
@@ -160,6 +169,25 @@ static const char *const k_default_ini =
 ";   speed. auto: 60, and 30 for a while when the PC cannot hold 60 in a scene (for a weak PC). 30: as on the console.\r\n"
 ";   TOMO_FRAME_RATE / TOMO_INTERVAL win.\r\n"
 "frame_rate = 60\r\n"
+"\r\n"
+"; upscaler = fsr | temporal | fsr2 | fsr3 | fsr4 | dlss | off      (Vulkan)\r\n"
+";   How a picture smaller than the window is enlarged. fsr: AMD FidelityFX Super Resolution 1, sharper edges; works on every\r\n"
+";   graphics card. off: smooth scaling. These two do nothing while resolution_scale draws at least the window's size.\r\n"
+";   The others: the 3D scene is drawn at resolution_scale and made into a picture of the window's size from several frames; menus\r\n"
+";   are drawn at the window's size. At the window's size they smooth edges. Read at the start.\r\n"
+";   temporal: this program's own. fsr2, fsr3: AMD's, every graphics card. fsr4 (Windows, Radeon RX 7000 / 9000) needs AMD's\r\n"
+";   amd_fidelityfx_upscaler_vk.dll beside the game, dlss (GeForce RTX) NVIDIA's nvngx_dlss.dll: docs/UPSCALERS.md. One that\r\n"
+";   cannot start is replaced by temporal, and the log says why.\r\n"
+"upscaler = fsr\r\n"
+"\r\n"
+"; sharpness = 0 .. 1      (Vulkan)\r\n"
+";   Sharpens the finished picture (FSR's RCAS), at any resolution. 0: off.\r\n"
+"sharpness = 0\r\n"
+"\r\n"
+"; frame_generation = off | on      (Vulkan)\r\n"
+";   on: on a monitor faster than 66 Hz, pictures are made between the game's 60 a second, one for every refresh (100, 120,\r\n"
+";   144 .. a second). Movement is smoother; the picture is shown about one game frame (17-20 ms) later.\r\n"
+"frame_generation = off\r\n"
 "\r\n"
 "; fast_forward = 2 | 3 | 4\r\n"
 ";   The speed of the game while Tab, or both stick buttons of a controller, are held: as many game frames per second.\r\n"
@@ -235,7 +263,7 @@ static void opt_path(char *out) {
 /* The file for a first start. A Steam Deck's panel is 800 lines high: the game is drawn for it at 720p, not for a TV at 1080p
  * (here and not later: the install's shader preparation reads the same file). PC Settings > Resolution changes it. */
 static void write_default_ini(FILE *f) {
-    const char *k = "\nresolution_scale = 1.0", *p = NULL;
+    const char *k = "\nresolution_scale = 1.3333", *p = NULL;
 #if defined(__linux__) && !defined(__ANDROID__)
     FILE *d = fopen("/sys/class/dmi/id/board_vendor", "r");
     char v[16] = "";
@@ -255,7 +283,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     GfxOptions *o = &g_opt;
     int written = 0, unknown = 0;
     memset(o, 0, sizeof *o);
-    o->renderer = 2; o->width = 1280; o->height = 720; o->scale = 1.0f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
+    o->renderer = 2; o->width = 1280; o->height = 720; o->scale = 1.3333f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
     opt_path(o->path);
     FILE *f = fopen(o->path, "rb");
     if (!f) {
@@ -291,6 +319,9 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "frame_rate")) { g_gfx_fps_auto = !_stricmp(val, "auto"); g_gfx_fps = g_gfx_fps_auto || atoi(val) >= 60 ? 60 : 30; }
         else if (!_stricmp(key, "present_api")) g_gfx_present_api = !_stricmp(val, "dxgi") ? 1 : !_stricmp(val, "opengl") ? 2 : 0;
         else if (!_stricmp(key, "fast_forward")) { int v = atoi(val); g_gfx_ff = v < 2 ? 2 : v > 4 ? 4 : v; }
+        else if (!_stricmp(key, "upscaler")) { g_gfx_upscaler = !_stricmp(val, "fsr1"); for (int i = 1; i < GFX_UPSCALERS; i++) if (!_stricmp(val, gfx_upscaler_ini[i]) || (val[0] == '0' + i && !val[1])) g_gfx_upscaler = i; }
+        else if (!_stricmp(key, "sharpness")) { float v = (float)atof(val); g_gfx_sharp = v > 0 ? (v < 1 ? v : 1) : 0; }
+        else if (!_stricmp(key, "frame_generation")) g_gfx_fg = !_stricmp(val, "on") || !strcmp(val, "1");
         else if (!_stricmp(key, "mouse")) g_gfx_mouse = !_stricmp(val, "on") || !strcmp(val, "1");
         else if (!_stricmp(key, "fast_menus")) g_gfx_fast_menus = !_stricmp(val, "on") || !strcmp(val, "1");
         else if (!_stricmp(key, "widescreen")) g_gfx_wide = !_stricmp(val, "auto") ? -1.0f : 0.0f;      /* (an old 21:9 / 32:9: 16:9) */

@@ -3,21 +3,33 @@
 A native Linux build: the game's code is translated to C and compiled on your PC from your own dump, as on Windows, and
 it draws with Vulkan. No Wine, no emulator.
 
+**This version has only been tested on CachyOS** (AMD graphics card). Other distributions and the Steam Deck should work, but nobody has tried them with it.
+
 ## What you need
 
 - A 64-bit x86 PC or a Steam Deck, 8 GB of RAM or more (16 GB recommended), about 15 GB free.
 - A GPU with a Vulkan 1.3 driver (Mesa RADV / ANV, NVIDIA's driver).
-- Your game, dumped from your own Switch, as a folder with `exefs/` and `romfs/` inside (the base game, or the base game
-  with the 1.0.4 update applied). The Windows installer makes such a folder from `.nsp` / `.xci` files and your keys;
-  on Linux, `tools/extract/` does the same (`romfs_extract.py`, `nca_exefs.py`, with your keys in `~/.switch/prod.keys`).
+- Your game, dumped from your own Switch, either as
+  - its package files: the base game (`.xci` or `.nsp`) and, if you have it, the 1.0.4 update (`.nsp`), with your console's
+    `prod.keys` in `~/.switch/`; or
+  - a folder with `exefs/` and `romfs/` inside (the base game, or the base game with the 1.0.4 update applied). No keys needed.
 
 ## Install
 
+Open **`KoharuRecompiler.sh`** in the project folder (double-click it, or run `./KoharuRecompiler.sh`). Choose your game file, the update if you
+have it, and your `prod.keys`, then press **Build the game**. When it is done, press **Play**. You can stop and go on later:
+finished steps are kept. If system packages are missing, your desktop asks for your password once.
+
+Or in a terminal, which does the same:
+
 ```bash
-git clone https://github.com/josiahg2502-glitch/TomodachiLife-recomp.git
-cd TomodachiLife-recomp
-scripts/linux/install.sh ~/path/to/your/dump
+git clone https://github.com/ShimoeKoharu/KoharuRecompiler.git
+cd KoharuRecompiler
+scripts/linux/install.sh "/path/to/game.xci" "/path/to/update.nsp"
 ```
+
+With a dump folder instead: `scripts/linux/install.sh "/path/to/your/dump"`. Packages are checked for damage and unpacked into
+`build-linux/dump-...` (about 7 GB). Your own files are only read.
 
 `install.sh` does everything, and can be run again after an interruption (finished steps are skipped):
 
@@ -67,5 +79,5 @@ non-Steam game (Steam > Add a game > Add a non-Steam game > Tomodachi Life).
   graphics card has no Vulkan 1.3 driver, so Mesa's software one (llvmpipe) took over. `using device` in `last_run.log` names the
   device. Install the card's driver: the package `mesa-vulkan-drivers` or `vulkan-radeon` / `vulkan-intel`, or NVIDIA's own driver.
 
-A player has installed and started it on a real Steam Deck (issues #39, #42); apart from that it has been tested under WSL2 on a PC, without a real GPU.
+Of the original project, a player has installed and started the Linux build on a real Steam Deck. This version has been tested on CachyOS only.
 Reports are very welcome: attach `last_run.log`, and `tomodachi_native_crash.txt` from `build-linux/work` if the game closed by itself.

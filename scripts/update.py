@@ -39,7 +39,9 @@ import urllib.request
 import zipfile
 
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_REPO = 'josiahg2502-glitch/TomodachiLife-recomp'
+# KoharuRecompiler: empty until this version has a GitHub address of its own ('owner/name'). The original project's is not used here: its files
+# would replace this version's. install.py then skips its update step.
+DEFAULT_REPO = ''
 DEFAULT_BRANCH = 'main'
 MANIFEST = os.path.join('build', 'update_manifest.json')
 BACKUP = os.path.join('build', 'update_backup')
@@ -426,10 +428,12 @@ def update_zip(a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--dry-run', action='store_true', help='show what would change, write nothing')
-    ap.add_argument('--repo', default=DEFAULT_REPO, help='owner/name on GitHub (default %s)' % DEFAULT_REPO)
+    ap.add_argument('--repo', default=DEFAULT_REPO, help='owner/name on GitHub (default: %s)' % (DEFAULT_REPO or 'none, this version has no address yet'))
     ap.add_argument('--branch', default=DEFAULT_BRANCH)
     ap.add_argument('--force', action='store_true', help='ZIP mode: also overwrite/delete files you edited yourself (backed up first)')
     a = ap.parse_args()
+    if not a.repo:
+        die('this version has no address to update from (DEFAULT_REPO)')
     if not re.fullmatch(r'[\w.-]+/[\w.-]+', a.repo):
         die('--repo must look like owner/name')
     if os.path.exists(os.path.join(REPO_DIR, '.git')) and shutil.which('git'):

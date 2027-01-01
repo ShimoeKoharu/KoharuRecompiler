@@ -26,8 +26,11 @@ typedef struct TomoModApi {
     /* A line in the game's log (build\work\play_*.log). */
     void (*log)(const char *fmt, ...);
     const char *mod_dir;     /* this mod's folder */
+    /* Version 2. Runs fn before the instruction at addr, inside a function, with every register in c (fn may change them).
+     * Only the places listed in tools/lifter/mod_points.py have this; returns 0 for any other. */
+    int (*hook_at)(uint64_t addr, void (*fn)(TomoCtx *c, void *user), void *user);
 } TomoModApi;
-#define TOMO_MOD_API_VERSION 1
+#define TOMO_MOD_API_VERSION 2
 
 /* Every plugin exports this. Return 0 to say it could not start (it stays loaded and does nothing more). */
 #ifdef _WIN32

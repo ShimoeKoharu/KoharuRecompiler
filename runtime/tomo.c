@@ -1659,17 +1659,83 @@ static int pane_rect(uint64_t pane, float r[4]) {   /* a layout pane as 0x710082
 }
 static int dlg_rect(uint64_t el, float r[4]) {      /* the element's pane */
     uint64_t part = rd64(el + 0x18), pane = part ? rd64(part + 0x58) : 0;
-    return pane && pane_rect(pane, r);
+    if (!pane || !pane_rect(pane, r)) return 0;
+    uint64_t up = rd64(pane + 0x18); float pr[4];
+    /* The supermarket's goods have a touch box ("B_Bounding_00") that runs far past the card it belongs to ("L_TodayBtn_00"), over
+     * the tabs above it: cut to the card, or a click on a tab or the heading buys what is under it. */
+    if (up && rd8(pane + 0xb0) == 'B' && rd8(up + 0xb0) == 'L' && rd8(up + 0xb1) == '_' && pane_rect(up, pr) && pr[0] < r[2] && pr[2] > r[0] && pr[1] < r[3] && pr[3] > r[1]) {
+        if (r[0] < pr[0] - 80.0f) r[0] = pr[0];
+        if (r[1] < pr[1] - 80.0f) r[1] = pr[1];
+        if (r[2] > pr[2] + 80.0f) r[2] = pr[2];
+        if (r[3] > pr[3] + 80.0f) r[3] = pr[3];
+    }
+    return 1;
 }
 /* Button prompts ("+ Buy", "B Put one back", the L / R of tabs, the island's X menu and Y residents icons): text boxes
  * (pane name "T_...", +0xb0) whose text (+0xd8) holds one of the font's button symbols, U+E0E0.. A B X Y L R ZL ZR,
- * U+E0EF +, U+E0F0 -. Collected as the game draws them ([0x710026dca0], 1.0.4 0x710026eef0: a pane's Draw, which skips
+ * U+E0EF +, U+E0F0 -, U+E103..E105 a stick pressed in. Collected as the game draws them ([0x710026dca0], 1.0.4 0x710026eef0: a pane's Draw, which skips
  * hidden panes and those below them; flags +0x58 0x81 = shown and ready, +0x5a its alpha) and handed to nnhid.c once a
  * frame (prompts_publish): a click on one, or on the button part around it ("L_...", when button-sized: "+ Buy"), presses
  * that button. Panes drawn in the 3D world (names over buildings) are not in the screen's layout units: only those
  * inside the screen count. */
 static ImportFn g_pane_draw;
 static float g_pr[2][32][4]; static int g_pr_code[2][32]; static volatile LONG g_pr_n[2], g_pr_side;
+/* A row of tabs: parts ("L_...") standing between an L (or ZL) symbol and its R (ZR), all children of one pane. They are no
+ * focusable buttons (only L / R turn them), so nnhid.c gets their places and which is open, and presses L / R until the one
+ * clicked is. The open one is the only one showing a pane named "...Select..." (or, the supermarket's wide first tab, "W_Base_01"; the
+ * editor's hair tabs, "P_Base_00"). */
+static float g_tab[16][4]; static int g_tab_n, g_tab_sel, g_tab_code; static SRWLOCK g_tab_lock = SRWLOCK_INIT;
+static int pane_symbol(uint64_t q) {
+    uint16_t ch = 0; uint64_t t = rd64(q + 0xd8);
+    return rd8(q + 0xb0) == 'T' && rd8(q + 0xb1) == '_' && t >= 0x10000 && !(t & 1) && mem_copy(t, &ch, sizeof ch) ? ch : 0;
+}
+static int tab_marks(uint64_t q, int depth) {      /* what shows in it, as bits: 4 a "...Select..." pane, 2 "W_Base_01", 1 "P_Base_00", 8 a "W_Base_00" in the orange of what is chosen */
+    int m = 0;
+    for (uint64_t node = rd64(q + 0x28), k = 0; node && node != q + 0x20 && k < 64; node = rd64(node + 8), k++) {
+        uint64_t p = node - 8; char nm[25] = {0};
+        if (!(rd8(p + 0x58) & 1) || !rd8(p + 0x59) || !mem_copy(p + 0xb0, nm, 24)) continue;
+        m |= strstr(nm, "Select") ? 4 : !strcmp(nm, "W_Base_01") ? 2 : !strcmp(nm, "P_Base_00") ? 1 : 0;
+        uint32_t col = 0; uint64_t mat;            /* (the voice page's two differ in colour alone: the window frame's material, +0x1c) */
+        if (!strcmp(nm, "W_Base_00") && mem_copy(p + 0x110, &mat, 8) && mat >= 0x10000 && !(mat & 7) && mem_copy(mat + 0x1c, &col, 4) && col == 0xff0037ffu) m |= 8;
+        if (depth < 4) m |= tab_marks(p, depth + 1);
+    }
+    return m;
+}
+typedef struct { float r[4]; int marks, grey; } Tab;
+static int tabs_in(uint64_t par, Tab *t, int n, float x0, float x1, float mid, int depth) {      /* the "L_..." parts below it, sheets ("W_", "N_") opened up (the Mii editor's hair) */
+    for (uint64_t node = rd64(par + 0x28), k = 0; node && node != par + 0x20 && k < 64 && n < 16; node = rd64(node + 8), k++) {
+        uint64_t p = node - 8; const char c0 = (char)rd8(p + 0xb0);
+        if (rd8(p + 0xb1) != '_' || !(rd8(p + 0x58) & 1) || !rd8(p + 0x59)) continue;
+        if ((c0 == 'W' || c0 == 'N') && depth < 3) { n = tabs_in(p, t, n, x0, x1, mid, depth + 1); continue; }
+        if (c0 != 'L' || !pane_rect(p, t[n].r)) continue;
+        float *r = t[n].r; const float cx = (r[0] + r[2]) * 0.5f;
+        if (cx <= x0 || cx >= x1 || mid < r[1] || mid > r[3]) continue;
+        t[n].marks = tab_marks(p, 0); t[n].grey = 0;      /* grey: a tab that cannot be opened yet is drawn faint ("N_All", alpha 100) */
+        for (uint64_t m = rd64(p + 0x28), i = 0; m && m != p + 0x20 && i < 16; m = rd64(m + 8), i++) t[n].grey |= rd8(m - 8 + 0xb0) == 'N' && (rd8(m - 8 + 0x58) & 1) && rd8(m - 8 + 0x59) == 100;
+        for (uint64_t m = rd64(par + 0x28), i = 0; m && m != par + 0x20 && i < 64; m = rd64(m + 8), i++) {      /* its name, left of it */
+            float l[4];
+            if (rd8(m - 8 + 0xb0) == 'T' && (rd8(m - 8 + 0x58) & 1) && pane_symbol(m - 8) < 0xe000 && pane_rect(m - 8, l) && fabsf(l[2] - r[0]) < 24.0f) r[0] = l[0];
+        }
+        n++;
+    }
+    return n;
+}
+static void tabs_seen(uint64_t q, int code) {      /* q: a drawn L / ZL symbol */
+    uint64_t par = rd64(q + 0x18), right = 0; float lr[4], rr[4]; Tab t[16], tmp; int sel = -1;
+    if (!par || !pane_rect(q, lr)) return;
+    for (uint64_t node = rd64(par + 0x28), k = 0; node && node != par + 0x20 && k < 64; node = rd64(node + 8), k++)
+        if ((rd8(node - 8 + 0x58) & 1) && pane_symbol(node - 8) == code + 1) right = node - 8;
+    if (!right || !pane_rect(right, rr) || rr[0] <= lr[2]) return;
+    const int n = tabs_in(par, t, 0, lr[2], rr[0], (lr[1] + lr[3]) * 0.5f, 0);
+    if (n < 2) return;
+    for (int i = 1; i < n; i++) for (int k = i; k > 0 && t[k - 1].r[0] > t[k].r[0]; k--) { tmp = t[k]; t[k] = t[k - 1]; t[k - 1] = tmp; }      /* left to right */
+    static const int order[] = {4, 2, 1, 8};
+    for (int o = 0; o < 4 && sel < 0; o++) { const int bit = order[o]; int c = 0, at = -1; for (int i = 0; i < n; i++) if (t[i].marks & bit) { c++; at = i; } if (c == 1) sel = at; }      /* (a mark only one of them has) */
+    AcquireSRWLockExclusive(&g_tab_lock);
+    for (int i = 0; i < n; i++) { const float *r = t[i].r; g_tab[i][0] = r[0] / 1.5f + 640.0f; g_tab[i][1] = 360.0f - r[3] / 1.5f; g_tab[i][2] = r[2] / 1.5f + 640.0f; g_tab[i][3] = t[i].grey ? g_tab[i][1] : 360.0f - r[1] / 1.5f; }      /* (grey: no height, nnhid.c takes no click there) */
+    g_tab_n = n; g_tab_sel = sel; g_tab_code = code;
+    ReleaseSRWLockExclusive(&g_tab_lock);
+}
 static void prompt_seen(uint64_t q) {
     uint64_t t = rd64(q + 0xd8);
     uint16_t txt[3];
@@ -1677,7 +1743,7 @@ static void prompt_seen(uint64_t q) {
     for (int k = 0; k < 3; k++) {
         uint16_t ch = txt[k];
         if (!ch) return;
-        if (!((ch >= 0xe0e0 && ch <= 0xe0e7) || ch == 0xe0ef || ch == 0xe0f0)) continue;
+        if (!((ch >= 0xe0e0 && ch <= 0xe0e7) || ch == 0xe0ef || ch == 0xe0f0 || (ch >= 0xe103 && ch <= 0xe105))) continue;
         float r[4], pr[4];
         if (!pane_rect(q, r) || r[0] < -960.0f * 1.6f || r[2] > 960.0f * 1.6f || r[1] < -540.0f || r[3] > 540.0f) return;      /* (wide screens reach past +-960) */
         for (uint64_t up = rd64(q + 0x18), k2 = 0; up && k2 < 3; up = rd64(up + 0x18), k2++) {      /* the button part ("L_...") or group ("N_...") holding
@@ -1694,6 +1760,7 @@ static void prompt_seen(uint64_t q) {
                 float ov = (sr[3] < r[3] ? sr[3] : r[3]) - (sr[1] > r[1] ? sr[1] : r[1]);
                 if (ov > (r[3] - r[1]) * 0.5f && sr[0] >= r[2] - 8.0f && sr[0] <= r[2] + 40.0f && sr[2] - sr[0] < 500.0f) { if (sr[2] > r[2]) r[2] = sr[2]; }
             } }
+        if (ch == 0xe0e4 || ch == 0xe0e6) tabs_seen(q, ch);
         int side = (int)g_pr_side, i = (int)InterlockedIncrement(&g_pr_n[side]) - 1;
         if (i < 32) { g_pr[side][i][0] = r[0] / 1.5f + 640.0f; g_pr[side][i][1] = 360.0f - r[3] / 1.5f; g_pr[side][i][2] = r[2] / 1.5f + 640.0f; g_pr[side][i][3] = 360.0f - r[1] / 1.5f; g_pr_code[side][i] = ch; }
         return;
@@ -1709,7 +1776,7 @@ static void pane_draw_hook(Ctx *c, void *user) {
     if (prof) { QueryPerformanceCounter(&t1); InterlockedIncrement64(&g_pdh_calls); InterlockedAdd64(&g_pdh_ticks, t1.QuadPart - t0.QuadPart); }
     g_pane_draw(c);
 }
-static void prompts_publish(void) {                /* once a frame (the hand's update): what was drawn since the last time */
+static void prompts_publish(void) {
     void nnhid_prompts(const float (*r)[4], const int *code, int n);
     {   static int frames; static LARGE_INTEGER f; if (!f.QuadPart) QueryPerformanceFrequency(&f);      /* (TEST, TOMO_HOOKPROF) */
         if (g_pdh_calls && ++frames % 300 == 0) { printf("hookprof: pane draws %lld a frame, %.3f ms a frame in the hook%c", (long long)(g_pdh_calls / 300),
@@ -1726,11 +1793,16 @@ static void prompts_publish(void) {                /* once a frame (the hand's u
         if (getenv("TOMO_MOUSE_DEBUG") && (n != said || sum != sx)) { said = n; sx = sum;
             for (int i = 0; i < n; i++) printf("prompts: %d of %d: %04x at %.0f,%.0f..%.0f,%.0f%c", i, n, g_pr_code[side][i], g_pr[side][i][0], g_pr[side][i][1], g_pr[side][i][2], g_pr[side][i][3], 10); } }
     nnhid_prompts((const float (*)[4])g_pr[side], g_pr_code[side], n);
+    {   void nnhid_tabs(const float (*r)[4], int n, int sel, int code);
+        AcquireSRWLockExclusive(&g_tab_lock);
+        nnhid_tabs((const float (*)[4])g_tab, g_tab_n, g_tab_sel, g_tab_code);
+        g_tab_n = 0;
+        ReleaseSRWLockExclusive(&g_tab_lock); }
 }
 static int dlg_shown(uint64_t el) {             /* its pane and every pane above it visible (nn::ui2d pane flags +0x58, bit 0): a shop keeps the
                                                  * items of its other tabs in the same ring, hidden, over the shown ones */
     uint64_t part = rd64(el + 0x18), q = part ? rd64(part + 0x58) : 0;
-    for (int i = 0; q && i < 32; i++, q = rd64(q + 0x18)) if (!(rd8(q + 0x58) & 1)) return 0;
+    for (int i = 0; q && i < 32; i++, q = rd64(q + 0x18)) if (!(rd8(q + 0x58) & 1) || !rd8(q + 0x59)) return 0;      /* (a closed dialog stays there see-through: the Mii editor's colours over "Don't age") */
     return 1;
 }
 static int dlg_enabled(Ctx *c, const DlgAddr *ad, uint64_t holder, uint64_t el) {      /* as the stick's navigation asks */
@@ -1742,6 +1814,34 @@ static int dlg_enabled(Ctx *c, const DlgAddr *ad, uint64_t holder, uint64_t el) 
 static void dlg_focus(Ctx *c, const DlgAddr *ad, uint64_t holder, uint64_t el) {
     wr8(rd64(el + 0x20) + 0x123, 1);
     guest_fn(c, ad->set_focus, holder, el, 0, 0, 0);
+}
+/* Parts that belong to a button but are not it: the arrows round a number ("L_BtnUpM_00" beside "L_BtnM_00": the birthday) and
+ * a slider's bar ("L_Slider_00" holding the handle that has the focus). A press on one focuses the button and pushes the stick:
+ * up / down for the arrows (again and again while held), left / right until the handle is under the mouse for a slider. */
+typedef struct { uint64_t el; int kind; float r[4], x0, x1, at; } DlgCtl;      /* kind: 1 up, 2 down, 3 left, 4 right, 5 slider (x0..x1 its bar, at the handle); screen units */
+static void ctl_screen(const float r[4], float o[4]) { o[0] = r[0] / 1.5f + 640.0f; o[1] = 360.0f - r[3] / 1.5f; o[2] = r[2] / 1.5f + 640.0f; o[3] = 360.0f - r[1] / 1.5f; }
+static int dlg_controls(uint64_t el, DlgCtl *o, int n, int max) {
+    static const char *const names[] = {"L_BtnUp", "L_BtnDown", "L_BtnLeft", "L_BtnRight"};
+    uint64_t part = rd64(el + 0x18), q = part ? rd64(part + 0x58) : 0; float r[4], h[4]; char nm[25];
+    if (!q || !pane_rect(q, h)) return n;
+    int handle = 0;
+    for (int up = 0; up < 6 && q && n < max; up++, q = rd64(q + 0x18)) {
+        memset(nm, 0, sizeof nm); if (!mem_copy(q + 0xb0, nm, 24)) break;
+        if (!strncmp(nm, "L_Handle", 8)) handle = 1;
+        else if (handle && !strncmp(nm, "L_", 2) && strstr(nm, "Slider"))      /* L_Slider.., the volumes' L_SoundSlider.. */ {
+            if (pane_rect(q, r)) { o[n].el = el; o[n].kind = 5; ctl_screen(r, o[n].r); o[n].x0 = o[n].r[0] + 24.0f; o[n].x1 = o[n].r[2] - 24.0f; o[n].at = (h[0] + h[2]) / 3.0f + 640.0f; n++; }
+            break;
+        }
+        if (up > 3 || handle) continue;
+        int found = 0;
+        for (uint64_t node = rd64(q + 0x28), k = 0; node && node != q + 0x20 && k < 32 && n < max; node = rd64(node + 8), k++) {
+            uint64_t p = node - 8; memset(nm, 0, sizeof nm);
+            if (!(rd8(p + 0x58) & 1) || rd8(p + 0xb0) != 'L' || !mem_copy(p + 0xb0, nm, 24)) continue;
+            for (int i = 0; i < 4; i++) if (!strncmp(nm, names[i], strlen(names[i])) && pane_rect(p, r)) { o[n].el = el; o[n].kind = i + 1; ctl_screen(r, o[n].r); n++; found = 1; break; }
+        }
+        if (found) break;
+    }
+    return n;
 }
 static void dialog_mouse(Ctx *c) {
     void nnhid_dialog_mouse(int state, int moved_focus); int nnhid_mouse(float xy[2]); int nnhid_mouse_left(void); int nnhid_dialog_wheel(void); int gfx_mouse(void);
@@ -1761,6 +1861,7 @@ static void dialog_mouse(Ctx *c) {
     float lx = (xy[0] - 640.0f) * 1.5f, ly = (360.0f - xy[1]) * 1.5f, r[4];
     uint64_t over = 0, el = cur, ring[256];
     float scr[64][4];                               /* the buttons in the mouse's 1280x720 screen (nnhid.c tests a click there) */
+    DlgCtl ctl[32]; int nctl = 0;
     int n = 0, at = -1, sent = -1;                  /* sent: buttons collected when the walk passed the list's head (its end) */
     do {                                            /* the ring of the focused element's buttons, in the game's order */
         if (rd64(el + 0x20) != owner) { if (sent < 0) sent = n; }
@@ -1768,6 +1869,7 @@ static void dialog_mouse(Ctx *c) {
             if (el == cur) at = n;
             if (n < 64) { scr[n][0] = r[0] / 1.5f + 640.0f; scr[n][1] = 360.0f - r[3] / 1.5f; scr[n][2] = r[2] / 1.5f + 640.0f; scr[n][3] = 360.0f - r[1] / 1.5f; }
             ring[n++] = el;
+            if (mouse) nctl = dlg_controls(el, ctl, nctl, 32);
             if (mouse && lx >= r[0] && lx <= r[2] && ly >= r[1] && ly <= r[3]) over = el;
             if (dbg && el == cur) { static uint64_t said; if (said != cur) { said = cur; printf("dialog mouse: focused %llx at %.0f,%.0f..%.0f,%.0f%c", (unsigned long long)cur, r[0], r[1], r[2], r[3], 10); } }
         }
@@ -1775,12 +1877,69 @@ static void dialog_mouse(Ctx *c) {
         if (!next || (next & 7)) break;
         el = next - 8;
     } while (el != cur && n < 256);
+    static uint64_t wheel_from; static int wheel_push, wheel_dir;
+    if (wheel_push) { void nnhid_push(int x, int y); wheel_push--; nnhid_push(0, wheel_dir); }
     if (wheel && at == 0) {                         /* the wheel: the next enabled button towards the user (down), or back; no wrap */
         void nnhid_dialog_page(int dir);
         int end = sent < 0 ? n : sent;              /* ring[1 .. end) come after the focused one, ring[end .. n) before it */
-        if (wheel < 0) { for (int k = 1; k < end; k++) if (dlg_enabled(c, ad, holder, ring[k])) { dlg_focus(c, ad, holder, ring[k]); focused = 1; break; } }
+        if (n <= 64) {                              /* a grid: the nearest enabled button of the next row, in the same column */
+            int best = -1; float bd = 1e9f; const float *a = scr[0], h = a[3] - a[1];
+            for (int k = 1; k < n; k++) {
+                const float *b = scr[k], dy = wheel < 0 ? (b[1] + b[3] - a[1] - a[3]) * 0.5f : (a[1] + a[3] - b[1] - b[3]) * 0.5f;
+                const float ov = (a[2] < b[2] ? a[2] : b[2]) - (a[0] > b[0] ? a[0] : b[0]);
+                if (dy < h * 0.5f || ov < (a[2] - a[0]) * 0.5f || dy >= bd || !dlg_enabled(c, ad, holder, ring[k])) continue;
+                best = k; bd = dy;
+            }
+            if (best > 0) { dlg_focus(c, ad, holder, ring[best]); focused = 1; }
+        }
+        int beside = 0;                            /* (others in its row: a grid whose next row is not there yet: the game scrolls it, by the stick) */
+        for (int k = 1; k < n && k < 64; k++) beside |= fabsf(scr[k][1] - scr[0][1]) < 4.0f && fabsf((scr[k][2] - scr[k][0]) - (scr[0][2] - scr[0][0])) < 4.0f && dlg_enabled(c, ad, holder, ring[k]);
+        if (focused) ;
+        else if (beside && wheel_from != cur) { wheel_from = cur; wheel_push = 4; wheel_dir = wheel < 0 ? -1 : 1; }
+        else if (beside) { wheel_from = 0; nnhid_dialog_page(wheel < 0 ? 1 : -1); }      /* (that did nothing: the next page) */
+        else if (wheel < 0) { for (int k = 1; k < end; k++) if (dlg_enabled(c, ad, holder, ring[k])) { dlg_focus(c, ad, holder, ring[k]); focused = 1; break; } }
         else for (int k = n - 1; k >= (sent < 0 ? 1 : end); k--) if (dlg_enabled(c, ad, holder, ring[k])) { dlg_focus(c, ad, holder, ring[k]); focused = 1; break; }
         if (!focused && sent >= 0) nnhid_dialog_page(wheel < 0 ? 1 : -1);      /* past the end: the next / previous page (ZR / ZL), as lists turn them */
+    }
+    {   void nnhid_controls(const float (*r)[4], int n); int nnhid_control_press(float xy[2]); void nnhid_push(int x, int y);
+        static uint64_t held_el; static int kind, t, seen, dir, settled, rest, fixes, fix_dir; static float settled_x; float cr[32][4], p0[2];
+        for (int i = 0; i < nctl; i++) memcpy(cr[i], ctl[i].r, sizeof cr[i]);
+        nnhid_controls((const float (*)[4])cr, nctl);
+        const int press = nnhid_control_press(p0);      /* counts the presses that began on one */
+        if (press != seen) { seen = press; held_el = 0;
+            for (int i = 0; i < nctl && !held_el; i++) if (p0[0] >= ctl[i].r[0] && p0[0] <= ctl[i].r[2] && p0[1] >= ctl[i].r[1] && p0[1] <= ctl[i].r[3] && dlg_enabled(c, ad, holder, ctl[i].el)) { held_el = ctl[i].el; kind = ctl[i].kind; t = 0; dir = settled = rest = fixes = 0; } }
+        if (held_el) {
+            const DlgCtl *k = NULL; for (int i = 0; i < nctl; i++) if (ctl[i].el == held_el && ctl[i].kind == kind) k = &ctl[i];
+            const int down = nnhid_mouse_left();
+            if (!k) held_el = 0;
+            else {
+                if (cur != held_el) { dlg_focus(c, ad, holder, held_el); focused = 1; t = 0; }
+                t++;
+                if (kind < 5) {                        /* one push at once, more from half a second on; a short click still gets its push */
+                    const int on = (t > 2 && t <= 6) || (down && t > 32 && t % 6 < 3);
+                    if (on) nnhid_push(kind == 3 ? -1 : kind == 4 ? 1 : 0, kind == 1 ? 1 : kind == 2 ? -1 : 0);
+                    if (!down && t > 6) held_el = 0;
+                } else {
+                    float want = xy[0] < k->x0 ? k->x0 : xy[0] > k->x1 ? k->x1 : xy[0]; const float d = want - k->at; const int s = d > 1.0f ? 1 : d < -1.0f ? -1 : 0;
+                    if (settled && fabsf(want - settled_x) > 6.0f) settled = dir = rest = fixes = 0;
+                    const int per = fabsf(d) > 50.0f ? 4 : 5;      /* (quicker while far) */
+                    if (t > 2 && !settled && (t - 3) % per == 0) { if (!s || (dir && s != dir)) { settled = 1; settled_x = want; dir = 0; } else dir = s; }      /* (past the mouse: as near as its steps go) */
+                    if (t > 2 && !settled && dir && (t - 3) % per < per - 2) nnhid_push(dir, 0);
+                    /* the handle glides after the steps, so it can end a notch too far: once it rests, a step back when the
+                     * next notch is nearer (the volumes' are 29 apart; the smooth ones never get here) */
+                    if (settled) {
+                        rest++;
+                        if (rest == 12 && fabsf(d) > 15.5f && fixes < 2) fix_dir = s;
+                        else if (rest == 12) fix_dir = 0;
+                        if (rest > 12 && rest <= 14 && fix_dir) nnhid_push(fix_dir, 0);
+                        if (rest == 15 && fix_dir) { rest = 0; fixes++; }
+                    }
+                    if (!down && ((settled && rest > 15) || t > 240)) held_el = 0;
+                }
+            }
+            if (held_el) over = held_el == cur || focused ? held_el : over;
+        }
+        if (held_el) { last[0] = xy[0]; last[1] = xy[1]; nnhid_dialog_rects((const float (*)[4])scr, 0, -1); nnhid_dialog_mouse(2, focused); return; }
     }
     int moved = mouse && (fabsf(xy[0] - last[0]) >= 1.0f || fabsf(xy[1] - last[1]) >= 1.0f);
     if (mouse) { last[0] = xy[0]; last[1] = xy[1]; }
@@ -1884,8 +2043,8 @@ static void pen_place_hook(Ctx *c, void *user) {
  * the stick's move to the target (x, y, z on the ground) in [0x710044d090] (1.0.4 0x710044c118; its work, 0), then keeps it
  * inside the island and moves its look-at camera toward it ([[[work] + 0xf0] + 0x30]: position +0x38, target +0x44, up
  * +0x50; tan(fovy / 2) of its projection at +0x13c). With the mouse a drag holds the ground under the cursor (the target
- * moves by the difference of the ground points the cursor's rays hit), a click glides the point clicked to the middle (there
- * the game names what it picked), a click on the hand or that name presses A, a press held still there for 0.3 s holds A
+ * moves by the difference of the ground points the cursor's rays hit), a click glides the point clicked to the middle and, when
+ * something is under the hand there, presses A (a building opens, a Mii talks), a click on the hand or the name above it presses A, a press held still there for 0.3 s holds A
  * (the game's "hold to grab" a Mii; then the cursor steers it and a click drops it), and the middle button turns the camera
  * (nnhid.c). A camera that follows a walking Mii (as the island often opens) puts the target back each frame until the stick
  * moves (pointer +0x120, |v|^2 > 0.01: 0x710044e9a0), so while the mouse drags or glides nnhid.c pushes the stick a little and
@@ -1916,10 +2075,14 @@ static int isle_ground(uint64_t cam, float sx, float sy, float out[2]) {     /* 
     out[0] = p[0] + k * d[0]; out[1] = p[2] + k * d[2];
     return k > 0.0f;
 }
-static int isle_on_hand(float x, float y) { return (fabsf(x - 640.0f) < 90.0f && y > 260.0f && y < 410.0f) || (fabsf(x - 640.0f) < 200.0f && y > 190.0f && y <= 260.0f); }      /* the hand or the name above it */
+int nvn_front_pick(void);                          /* nvn_gl.c: 1 something is under the hand, 0 nothing, -1 not known */
+static int isle_on_hand(float x, float y) {        /* the hand, or the name above it while it names something */
+    if (fabsf(x - 640.0f) < 45.0f && fabsf(y - 365.0f) < 45.0f) return 1;
+    return nvn_front_pick() && fabsf(x - 640.0f) < 130.0f && y > 195.0f && y < 262.0f;
+}
 static void isle_mouse(uint64_t cam, uint64_t tgt) {
     int nnhid_mouse(float xy[2]); int nnhid_mouse_buttons(void); void nnhid_tap_a(void); void nnhid_hold_a(int on);
-    static int down, drag, glide, hold; static float px, py, last[2], goal[2]; static DWORD pressed;
+    static int down, drag, glide, hold, act; static float px, py, last[2], goal[2]; static DWORD pressed;
     float xy[2], g0[2], g1[2];
     {   static const char *to = (const char *)-1; static long long done = -1, base = -1;      /* TEST ONLY: TOMO_ISLE_GOTO="<poll>:x,z ...": glide there
                                                                                                * that many input polls after the island first showed */
@@ -1938,7 +2101,7 @@ static void isle_mouse(uint64_t cam, uint64_t tgt) {
             printf("island mouse: %g,%g buttons %d drag %d ground %d %g,%g target %g,%g%c", xy[0], xy[1], b, drag, h, g[0], g[1], rdf(tgt), rdf(tgt + 8), 10); }
         was = b; }
     if (b & 1) {
-        if (!down) { down = 1; drag = glide = hold = 0; px = last[0] = xy[0]; py = last[1] = xy[1]; pressed = GetTickCount(); }
+        if (!down) { down = 1; drag = glide = hold = act = 0; px = last[0] = xy[0]; py = last[1] = xy[1]; pressed = GetTickCount(); }
         if (!drag && !hold && isle_on_hand(px, py) && GetTickCount() - pressed >= 300) { hold = 1; nnhid_hold_a(1); InterlockedExchange(&g_carry, 1); }      /* held still on the hand: A held (the game's hold to grab) */
         if (!drag && fabsf(xy[0] - px) + fabsf(xy[1] - py) > 6.0f) drag = 1;
         if (drag && isle_ground(cam, last[0], last[1], g0) && isle_ground(cam, xy[0], xy[1], g1)) {
@@ -1950,7 +2113,7 @@ static void isle_mouse(uint64_t cam, uint64_t tgt) {
         if (hold) { hold = 0; nnhid_hold_a(0); }       /* (let go: dropped) */
         else if (!drag) {
             if (isle_on_hand(px, py)) nnhid_tap_a();
-            else if (isle_ground(cam, px, py, goal)) glide = 40;
+            else if (isle_ground(cam, px, py, goal)) { glide = 40; act = 70; }
         }
     }
     InterlockedExchange(&g_isle_busy, (down && drag) || glide);
@@ -1959,6 +2122,10 @@ static void isle_mouse(uint64_t cam, uint64_t tgt) {
         float dx = goal[0] - rdf(tgt), dz = goal[1] - rdf(tgt + 8);
         wrf(tgt, rdf(tgt) + dx * 0.25f); wrf(tgt + 8, rdf(tgt + 8) + dz * 0.25f);
         if (--glide == 0 || fabsf(dx) + fabsf(dz) < 0.02f) glide = 0;
+    }
+    else if (act) {                                /* there: A once the view rests and the game has found something under the hand (60 frames at most) */
+        act--;
+        if (act < 50 && nvn_front_pick() == 1) { act = 0; nnhid_tap_a(); }
     }
 }
 static void isle_input_hook(Ctx *c, void *user) {   /* (work: +0 the controller, +8 the target, +0x60 the hand in the middle) */
@@ -2248,6 +2415,23 @@ typedef char tomo_ctx_prefix_is_ctx[offsetof(TomoCtx, tpidr) == offsetof(Ctx, tp
 static int mod_hook(uint64_t addr, void (*repl)(TomoCtx *, void *), void *user, TomoGuestFn *orig) {
     return hook_install(addr, (void (*)(Ctx *, void *))repl, user, (ImportFn *)orig) != 0;
 }
+/* Mod points: the lifted code calls sky_site_inline(c, addr) at the places of tools/lifter/mod_points.py (skyline.c asks here first) */
+static struct { uint64_t addr; void (*fn)(TomoCtx *, void *); void *user; } g_mod_at[64];
+static int g_mod_at_n;
+int mod_points_run(Ctx *c, uint64_t addr) {
+    int hit = 0;
+    for (int i = 0; i < g_mod_at_n; i++) if (g_mod_at[i].addr == addr) { g_mod_at[i].fn((TomoCtx *)c, g_mod_at[i].user); hit = 1; }
+    return hit;
+}
+static const uint64_t k_mod_points[][2] = {      /* 1.0.0, 1.0.4: the same list as mod_points.py */
+    {0x71000ae1ecull, 0x71000e03f0ull}, {0x71019e8b7cull, 0x710198f7acull}, {0x71019e8b94ull, 0x710198f7c4ull}, {0x7101f973e4ull, 0x7101f3b794ull}};
+static int mod_hook_at(uint64_t addr, void (*fn)(TomoCtx *, void *), void *user) {
+    int col = g_main.text_size == 0x25ce6a0 ? 0 : g_main.text_size == 0x256d250 ? 1 : -1, known = 0;
+    for (size_t i = 0; col >= 0 && i < sizeof k_mod_points / sizeof k_mod_points[0]; i++) known |= k_mod_points[i][col] == addr;
+    if (!known || g_mod_at_n == 64) return 0;
+    g_mod_at[g_mod_at_n].addr = addr; g_mod_at[g_mod_at_n].fn = fn; g_mod_at[g_mod_at_n].user = user; g_mod_at_n++;
+    return 1;
+}
 static void mod_call(TomoCtx *c, uint64_t addr) { call_indirect((Ctx *)c, addr); }
 static void mod_log(const char *fmt, ...) {
     va_list ap;
@@ -2258,23 +2442,14 @@ static void mod_log(const char *fmt, ...) {
     va_end(ap);
     fflush(stdout);
 }
-static int mod_name_cmp(const void *a, const void *b) { return _stricmp((const char *)a, (const char *)b); }
+int mods_names(const char *root, char names[][MAX_PATH], int max);        /* nnfs.c */
 static void mods_load_code(void) {
 #ifndef __ANDROID__
     const char *env = getenv("TOMO_MODS");
-    char root[MAX_PATH], pat[MAX_PATH + 4];
+    char root[MAX_PATH];
     static char names[64][MAX_PATH], dirs[64][MAX_PATH];
-    int n = 0;
-    WIN32_FIND_DATAA fd;
     snprintf(root, sizeof root, "%s", env && env[0] ? env : "..\\mods");
-    snprintf(pat, sizeof pat, "%s\\*", root);
-    HANDLE h = FindFirstFileA(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
-    do {
-        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != '.' && n < 64) snprintf(names[n++], MAX_PATH, "%s", fd.cFileName);
-    } while (FindNextFileA(h, &fd));
-    FindClose(h);
-    qsort(names, (size_t)n, sizeof names[0], mod_name_cmp);
+    int n = mods_names(root, names, 64);
 #ifdef _WIN32
     static const char file[] = "plugin.dll";
 #else
@@ -2289,7 +2464,7 @@ static void mods_load_code(void) {
         int (*init)(const TomoModApi *) = m ? (int (*)(const TomoModApi *))(void *)GetProcAddress(m, "tomo_mod_init") : NULL;
         if (!init) { printf("mods: %s: %s (no tomo_mod_init)%c", path, m ? "not a plugin" : "cannot be loaded", 10); continue; }
         static TomoModApi api[64];
-        api[i].version = TOMO_MOD_API_VERSION; api[i].game_text_size = (uint32_t)g_main.text_size; api[i].hook = mod_hook; api[i].call = mod_call; api[i].log = mod_log; api[i].mod_dir = dirs[i];
+        api[i].version = TOMO_MOD_API_VERSION; api[i].game_text_size = (uint32_t)g_main.text_size; api[i].hook = mod_hook; api[i].call = mod_call; api[i].log = mod_log; api[i].mod_dir = dirs[i]; api[i].hook_at = mod_hook_at;
         printf("mods: code mod %s: tomo_mod_init returned %d%c", names[i], init(&api[i]), 10);
         fflush(stdout);
     }

@@ -83,6 +83,7 @@ enum { NET_MODE_LOBBY, NET_MODE_LAN, NET_MODE_HOST, NET_MODE_JOIN };      /* net
 /* ------------------------------------------------------------------ state shared between threads */
 static volatile LONG g_open, g_guard, g_toggle_req;
 static int g_enabled = -1;
+extern "C" int nvn_vk_temporal_on(void), nvn_vk_upscaler_offered(int kind); extern "C" const char *nvn_vk_upscaler_why(void);      /* nvn_vk_temporal.c */
 extern "C" int menu_enabled(void) {
     if (g_enabled < 0) {
         const char *e = getenv("SSBU_MENU"), *t = getenv("SSBU_MENU_TEST");
@@ -1649,9 +1650,10 @@ static void draw_menu(int cw, int ch) {
  * wavy stripes, navy text in the game's Seurat font, the B / Back footer). Played like the game's menus: the d-pad or the
  * arrow keys move, left / right change a value, A / Enter changes or chooses, B / Esc / Backspace goes back; the mouse
  * points and clicks, the wheel moves. SSBU_MENU_CLASSIC=1 (and the old SSBU_MENU_TEST): the Dear ImGui pages instead. */
+extern "C" double display_refresh_hz(void);
 extern "C" void tomo_save_now(void);
 extern "C" int tomo_save_state(void);
-enum { T_SCREEN, T_SIZE, T_RES, T_WIDE, T_FPS, T_VSYNC, T_RENDER, T_VOLUME, T_LANG, T_FF, T_FASTM, T_CTRL, T_MOUSE, T_SAVE, T_QUIT, T_N };
+enum { T_SCREEN, T_SIZE, T_RES, T_UPSCALE, T_SHARP, T_FRAMEGEN, T_WIDE, T_FPS, T_VSYNC, T_RENDER, T_VOLUME, T_LANG, T_FF, T_FASTM, T_CTRL, T_MOUSE, T_SAVE, T_QUIT, T_N };
 enum { A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK };
 static int t_shown(int row) {
 #ifdef __ANDROID__
@@ -1663,15 +1665,15 @@ static int t_shown(int row) {
 }
 static int g_t_sel, g_t_dlg, g_t_dlg_sel, g_t_opened, g_t_wide = -1, g_t_wide0, g_t_fps, g_t_fps0;
 static double g_t_open_t;
-static const float k_res[] = {0.5f, 0.6667f, 1.0f, 1.5f, 2.0f, 3.0f};      /* below 1080p: handhelds and weak GPUs */
-static const char *const k_res_name[] = {"540p", "720p", "1080p", "1620p", "4K", "Above 4K (3240p)"};
+static const float k_res[] = {0.5f, 0.6667f, 1.0f, 1.3333f, 1.5f, 2.0f, 3.0f};      /* below 1080p: handhelds and weak GPUs */
+static const char *const k_res_name[] = {"540p", "720p", "1080p", "1440p", "1620p", "4K", "Above 4K (3240p)"};
 static const char *const k_wide[] = {"off", "auto"};
 static const char *const k_wide_name[] = {"Off (16:9)", "Fit the screen"};
 static const int k_vsync_order[] = {5, 4, 0, 1, 2};      /* auto, display, clock, on, off (indices of k_vsync) */
 static const char *const k_vsync_name[] = {"Steady clock", "On", "Off (may tear)", "Mailbox", "Follow the monitor", "Automatic"};
 static const char *const k_window_name[] = {"Window", "Borderless", "Full screen"};
 static const char *const k_renderer_name[] = {"Vulkan", "OpenGL (NVIDIA cards)", "Automatic"};
-static const char *const k_tlabel[T_N] = {"Screen", "Window size", "Resolution", "Widescreen", "Frame rate", "Vsync", "Renderer", "Volume", "Language",
+static const char *const k_tlabel[T_N] = {"Screen", "Window size", "Resolution", "Upscaling", "Sharpening", "Frame generation", "Widescreen", "Frame rate", "Vsync", "Renderer", "Volume", "Language",
 #ifdef __ANDROID__
     "Fast-forward (both sticks)",
 #else
@@ -1697,9 +1699,12 @@ static void t_init(void) {
     g_t_ff = gfx_ff_speed();
 }
 static int t_res_idx(void) { int b = 0; for (int i = 1; i < N(k_res); i++) if (fabsf(k_res[i] - S.scale) < fabsf(k_res[b] - S.scale)) b = i; return b; }
+static const char *const k_ups_name[GFX_UPSCALERS] = {"Off", "AMD FSR 1", "Temporal", "AMD FSR 2", "AMD FSR 3", "AMD FSR 4", "NVIDIA DLSS"};
+static int ups_step(int v, int dir) { do v = (v + dir + GFX_UPSCALERS) % GFX_UPSCALERS; while (!nvn_vk_upscaler_offered(v)); return v; }
 static int t_changed(int r) {                  /* a setting read at start, changed since: it applies at the next start */
     switch (r) {
     case T_RES: return fabsf(S.scale - S0.scale) > 0.001f;
+    case T_UPSCALE: return S.renderer != 1 && (gfx_upscaler() >= 2 ? gfx_upscaler() : 0) != nvn_vk_temporal_on();
     case T_WIDE: return g_t_wide != g_t_wide0;
     case T_FPS: return g_t_fps != g_t_fps0;
     case T_VSYNC: return S.vsync != S0.vsync;
@@ -1714,6 +1719,9 @@ static void t_value(int r, char *v, int n) {
     case T_SCREEN: snprintf(v, (size_t)n, "%s", k_window_name[wm >= 0 && wm < 3 ? wm : 0]); break;
     case T_SIZE: snprintf(v, (size_t)n, "%s", S.size < 0 ? "Custom" : k_size_name[S.size]); break;
     case T_RES: snprintf(v, (size_t)n, "%s", k_res_name[t_res_idx()]); break;
+    case T_UPSCALE: { const int u = gfx_upscaler(); snprintf(v, (size_t)n, "%s%s", k_ups_name[u], u >= 3 && u == nvn_vk_temporal_on() && nvn_vk_upscaler_why()[0] ? " (not available)" : ""); break; }
+    case T_SHARP: { int p = (int)(gfx_sharpness() * 100 + 0.5f); if (p) snprintf(v, (size_t)n, "%d %%", p); else snprintf(v, (size_t)n, "Off"); break; }
+    case T_FRAMEGEN: snprintf(v, (size_t)n, "%s", !gfx_frame_generation() ? "Off" : display_refresh_hz() > 66.0 ? "On" : "On (needs a faster monitor)"); break;
     case T_WIDE: snprintf(v, (size_t)n, "%s", k_wide_name[g_t_wide]); break;
     case T_FPS: snprintf(v, (size_t)n, "%s", !g_t_fps ? "Auto (60 or 30)" : g_t_fps == 60 ? "60 fps" : "30 fps"); break;
     case T_VSYNC: snprintf(v, (size_t)n, "%s", k_vsync_name[S.vsync]); break;
@@ -1734,7 +1742,10 @@ static void t_change(int r, int dir) {         /* dir -1 / +1: left / right; A c
     case T_SCREEN: S.window = (display_window_mode() + dir + 3) % 3; display_set_window_mode(S.window); ini("window", k_window[S.window]); break;
     case T_SIZE: S.size = ((S.size < 0 ? 0 : S.size) + dir + N(k_sizes)) % N(k_sizes); display_set_client_size(k_sizes[S.size][0], k_sizes[S.size][1]);
         snprintf(v, sizeof v, "%d", k_sizes[S.size][0]); ini("width", v); snprintf(v, sizeof v, "%d", k_sizes[S.size][1]); ini("height", v); break;
-    case T_RES: S.scale = k_res[(t_res_idx() + dir + N(k_res)) % N(k_res)]; snprintf(v, sizeof v, S.scale == (float)(int)S.scale ? "%.1f" : "%.4g", S.scale); ini("resolution_scale", v); break;
+    case T_RES: S.scale = k_res[(t_res_idx() + dir + N(k_res)) % N(k_res)]; snprintf(v, sizeof v, S.scale == (float)(int)S.scale ? "%.1f" : "%.5g", S.scale); ini("resolution_scale", v); break;
+    case T_UPSCALE: gfx_upscaler_set(ups_step(gfx_upscaler(), dir)); ini("upscaler", gfx_upscaler_ini[gfx_upscaler()]); break;
+    case T_SHARP: { int p = ((int)(gfx_sharpness() * 4 + 0.5f) + dir + 5) % 5; gfx_sharpness_set(p / 4.0f); snprintf(v, sizeof v, "%.2f", p / 4.0); ini("sharpness", v); break; }
+    case T_FRAMEGEN: gfx_frame_generation_set(!gfx_frame_generation()); ini("frame_generation", gfx_frame_generation() ? "on" : "off"); break;
     case T_WIDE: g_t_wide = (g_t_wide + dir + N(k_wide)) % N(k_wide); ini("widescreen", k_wide[g_t_wide]); break;
     case T_FPS: g_t_fps = g_t_fps == 60 ? (dir > 0 ? 0 : 30) : g_t_fps == 30 ? (dir > 0 ? 60 : 0) : (dir > 0 ? 30 : 60); ini("frame_rate", !g_t_fps ? "auto" : g_t_fps == 60 ? "60" : "30"); break;
     case T_VSYNC: { int k = 0; for (int i = 0; i < N(k_vsync_order); i++) if (k_vsync_order[i] == S.vsync) k = i;
@@ -1913,7 +1924,16 @@ static void t_card(ImDrawList *dl, ImVec2 a, ImVec2 b, float u, int chosen, floa
     dl->AddRect(a, b, t_col(0xFED219, in), r, 0, 3.0f * u);
 }
 extern "C" int nnpad_glyph_style(void);         /* nnpad_sdl.c: 1 = PlayStation symbols (as nnfontll.c draws them in the game) */
-static void t_glyph(ImDrawList *dl, ImVec2 p, float sz, int which, ImU32 c) {      /* a button of the game's key font (0 A, 1 B) */
+static void t_glyph(ImDrawList *dl, ImVec2 p, float sz, int which, ImU32 c) {      /* a button of the game's key font (0 A, 1 B), or its key */
+    if (nnpad_glyph_style() == 2) {             /* the keyboard: a key cap that ends where the button's disc would */
+        const char *s = which ? "Esc" : "Enter";
+        const float fs = sz * 0.46f, w = g_ft_row->CalcTextSizeA(fs, FLT_MAX, 0.0f, s).x + sz * 0.36f, h = sz * 0.76f;
+        const float x1 = p.x + sz * 0.95f, x0 = x1 - w, y0 = p.y + sz * 0.12f;
+        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + h), c, sz * 0.2f);
+        const ImVec2 ts = g_ft_row->CalcTextSizeA(fs, FLT_MAX, 0.0f, s);
+        dl->AddText(g_ft_row, fs, ImVec2((x0 + x1 - ts.x) * 0.5f, y0 + (h - ts.y) * 0.5f), IM_COL32_WHITE, s);
+        return;
+    }
     if (nnpad_glyph_style() == 1) {             /* PlayStation: cross (A), circle (B) in the icon's disc */
         ImVec2 m(p.x + sz * 0.5f, p.y + sz * 0.55f);
         float r = sz * 0.42f;
@@ -1935,6 +1955,7 @@ static void t_text(ImDrawList *dl, ImFont *f, float sz, float x, float cy, float
     ImVec2 ts = f->CalcTextSizeA(sz, FLT_MAX, 0.0f, s);
     dl->AddText(f, sz, ImVec2(x - ts.x * align, cy - ts.y * 0.5f), c, s);
 }
+enum { T_ROWS = 12 };                          /* PC Settings: rows on the screen at once */
 static void draw_tomo(void) {
     ImGuiIO &io = ImGui::GetIO();
     ImDrawList *dl = ImGui::GetForegroundDrawList();
@@ -1958,8 +1979,8 @@ static void draw_tomo(void) {
 
     int shown_rows = 0;
     for (int r = 0; r < T_N; r++) shown_rows += t_shown(r);
-    const int nrows = g_t_page == 1 ? 10 : shown_rows;
-    const float pitch = (nrows * 76.0f > 840.0f ? 840.0f / (float)nrows : 76.0f) * u;      /* 11 rows of 76, more rows closer */
+    const int nrows = g_t_page == 1 ? 10 : shown_rows < T_ROWS ? shown_rows : T_ROWS;      /* the rest scroll in with the chosen row (below) */
+    const float pitch = (nrows * 76.0f > 800.0f ? 800.0f / (float)nrows : 76.0f) * u;
     const float rw = 1180.0f * u, gap = 10.0f * u, rh = pitch - gap, rx = bx + (bw - rw) * 0.5f, ry0 = by + 160.0f * u + rise;
     int pending = 0;
     if (g_t_page == 1) {                       /* the Controls page */
@@ -1986,9 +2007,29 @@ static void draw_tomo(void) {
         if (g_tc_top > 0) dl->AddTriangleFilled(ImVec2(bx + bw * 0.5f, ry0 - 26.0f * u), ImVec2(bx + bw * 0.5f - 16.0f * u, ry0 - 10.0f * u), ImVec2(bx + bw * 0.5f + 16.0f * u, ry0 - 10.0f * u), t_col(NAVY, in));
         if (g_tc_top + nrows < TC_N) { const float yb = ry0 + nrows * pitch; dl->AddTriangleFilled(ImVec2(bx + bw * 0.5f, yb + 10.0f * u), ImVec2(bx + bw * 0.5f - 16.0f * u, yb - 6.0f * u), ImVec2(bx + bw * 0.5f + 16.0f * u, yb - 6.0f * u), t_col(NAVY, in)); }
     }
-    for (int r = 0, row = 0; r < T_N && g_t_page == 0; r++) {
+    static int top;                            /* the first row on the screen */
+    if (g_t_page == 0) {
+        int at = 0;
+        for (int r = 0; r < g_t_sel; r++) at += t_shown(r);
+        if (at < top) top = at;
+        if (at >= top + nrows) top = at - nrows + 1;
+        if (top > shown_rows - nrows) top = shown_rows - nrows;
+        for (int d = 0; d < 2; d++) {          /* more above / below: an arrow, which can be clicked */
+            if (d ? top + nrows >= shown_rows : top <= 0) continue;
+            const float cx = bx + bw * 0.5f, y = d ? ry0 + nrows * pitch + 14.0f * u : ry0 - 22.0f * u, s = d ? 9.0f * u : -9.0f * u;
+            dl->AddTriangleFilled(ImVec2(cx, y + s), ImVec2(cx - 18.0f * u, y - s), ImVec2(cx + 18.0f * u, y - s), t_col(NAVY, in));
+            if (click && !g_t_dlg && fabsf(m.x - cx) < 60.0f * u && fabsf(m.y - y) < 18.0f * u) {
+                int want = d ? top + nrows : top - 1, r = 0;
+                for (; r < T_N; r++) if (t_shown(r) && want-- == 0) break;
+                g_t_sel = r;
+            }
+        }
+    }
+    for (int r = 0, row = -top; r < T_N && g_t_page == 0; r++) {
         if (!t_shown(r)) continue;
-        const float rowy = ry0 + (float)row++ * pitch;
+        const int line = row++;
+        if (line < 0 || line >= nrows) continue;
+        const float rowy = ry0 + (float)line * pitch;
         ImVec2 a(rx, rowy), b(rx + rw, rowy + rh);
         const bool over = !g_t_dlg && m.x >= a.x && m.x < b.x && m.y >= a.y && m.y < b.y;
         if (over && moved) g_t_sel = r;
@@ -2011,12 +2052,13 @@ static void draw_tomo(void) {
     }
     const float fy = by + 1010.0f * u;
     t_glyph(dl, ImVec2(bx + 40.0f * u, fy - 26.0f * u), 52.0f * u, 1, t_col(NAVY, in));
+    if (click && !g_t_dlg && !(g_t_page == 1 && capturing()) && m.x >= bx + 20.0f * u && m.x < bx + 190.0f * u && m.y >= fy - 36.0f * u && m.y < fy + 36.0f * u) t_act(A_BACK);
     t_text(dl, g_ft_small, 30.0f * u, bx + 100.0f * u, fy, 0.0f, t_col(NAVY, in), "Back");
     t_glyph(dl, ImVec2(bx + bw - 250.0f * u, fy - 26.0f * u), 52.0f * u, 0, t_col(NAVY, in));
     t_text(dl, g_ft_small, 30.0f * u, bx + bw - 190.0f * u, fy, 0.0f, t_col(NAVY, in), g_t_page == 1 && g_tc_sel >= TC_FIRST && g_tc_sel < TC_RESET ? "Rebind" : "Change");
     if (g_t_page == 1 && capturing()) t_text(dl, g_ft_small, 28.0f * u, bx + bw * 0.5f, fy, 0.5f, t_col(NAVY, 0.8f * in), "Press the new button, or HOME / Esc to cancel.");
     else if (g_t_page == 1) t_text(dl, g_ft_small, 28.0f * u, bx + bw * 0.5f, fy, 0.5f, t_col(NAVY, 0.8f * in), "Saved for every controller of this kind.");
-    if (pending) t_text(dl, g_ft_small, 28.0f * u, bx + bw * 0.5f, fy, 0.5f, t_col(NAVY, 0.8f * in), "* Takes effect the next time you start the game.");
+    if (pending) t_text(dl, g_ft_small, 28.0f * u, bx + bw * 0.5f, fy + 14.0f * u, 0.5f, t_col(NAVY, 0.8f * in), "* Takes effect the next time you start the game.");
 
     if (g_t_dlg) {                             /* the game's dialog: a white box, two choices */
         dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), IM_COL32(0, 0, 0, 90));
@@ -2207,7 +2249,9 @@ static void tomo_test_tick(void) {
     if (at < 0 || g_frame < at || step < 0) return;
     long long t = g_frame - at;
     switch (step) {
-    case 0: set_open(1); if (getenv("TOMO_MENU_PAGE") && !strcmp(getenv("TOMO_MENU_PAGE"), "controls")) tc_open(); step = 1; step_at = t; break;      /* TOMO_MENU_PAGE=controls: that page */
+    case 0: if (getenv("TOMO_MENU_PAGE") && !strcmp(getenv("TOMO_MENU_PAGE"), "window")) { test_shot("window"); step = -1; break; }      /* =window: the window's picture as it is, nothing opened (stats_overlay = on) */
+            if (getenv("TOMO_MENU_PAGE") && !strcmp(getenv("TOMO_MENU_PAGE"), "framegen")) { if (t >= step_at + 600) { t_change(T_FRAMEGEN, 1); step_at = t; } break; }      /* =framegen: on / off every 600 pictures */
+            set_open(1); if (getenv("TOMO_MENU_PAGE") && !strcmp(getenv("TOMO_MENU_PAGE"), "controls")) tc_open(); step = 1; step_at = t; break;      /* TOMO_MENU_PAGE=controls: that page */
     case 1: if (t - step_at >= 20) { test_shot("tomo_page"); step = g_t_page == 1 ? 10 : 2; } break;      /* (the Controls page: its picture only) */
     case 10: if (!g_shot_req) { set_open(0); step = -1; } break;
     case 3: t_act(A_DOWN); t_act(A_DOWN); t_act(A_RIGHT); step = 4; step_at = t; break;

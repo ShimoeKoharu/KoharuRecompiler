@@ -110,7 +110,8 @@ TOOLS = {   # checked 2026-10-19: SDL3 equals GitHub's own asset digest; LLVM's 
 # other installer downloads (MIRROR), not on the game's release page: unpacked there by hand it passed for the game.
 # (None, None) until the maintainer has uploaded the package made from this commit and written its hash here; the
 # download is refused when the hash does not match, and setup.py uses the package only with the tree it was built from.
-RUNTIME_RELEASE = (MIRROR + 'tomodachi-runtime-94537ac2f4.zip', 'b35960a27179e7f1644a36b5ff80da4604b48a26c8e74575b6331545054d3c4f')
+# KoharuRecompiler: the Windows download carries its package in deps/ (scripts/make_public.py), so nothing is pinned here.
+RUNTIME_RELEASE = (None, None)
 
 SETUP_STEPS = ['deps', 'stage', 'convert', 'tables', 'lift', 'sdk', 'compile', 'link', 'prepare']
 # expected seconds, measured 2026-10-28 on a PC with 9 jobs, 16 GB (compile scales with 12 / jobs)
@@ -254,6 +255,9 @@ def step_update(cx):
     a = cx.a
     if a.no_self_update:
         return 'skip', 'self-update is off (--no-self-update)'
+    import update
+    if not update.DEFAULT_REPO:
+        return 'skip', 'this version has no address to update from yet (scripts/update.py)'
     if a.dry_run:
         return 'dry', 'would ask GitHub for a newer version (scripts/update.py) and start again if files changed'
     lines = []
@@ -558,6 +562,8 @@ def step_dump(cx):
     if own_cache:
         env['SSBU_TMP'] = os.path.join(BUILD, 'nsz_cache')      # romfs_extract.py unpacks an .nsz here (our own folder, removed after)
     say('   making %s (about 7 GB, a few minutes)' % out)
+    if os.path.isdir(part):                                      # left by an older installer that was stopped: dump_folder.py wants a new folder
+        shutil.rmtree(part)
     cmd = [sys.executable, os.path.join(ext, 'dump_folder.py')] + pkgs + [part]
     if cx.firmware and os.path.isdir(cx.firmware) and cx.firmware_kind == 'nca-folder':
         cmd += ['--firmware', cx.firmware]

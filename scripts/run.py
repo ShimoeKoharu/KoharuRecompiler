@@ -28,6 +28,15 @@ LINUX = sys.platform.startswith('linux')
 DATA = os.path.join(os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'), 'tomodachi-recomp')      # Linux saves
 
 
+def refresh_mods(build, env):
+    """A mod folder the player put in or changed by hand: its tables are merged before the game reads them (modlib.py)."""
+    try:
+        import modlib
+        modlib.Library(build=build, root=env.get('TOMO_MODS')).refresh()
+    except Exception as e:                     # the game starts all the same
+        print('mods: the shared tables were not made again: %s' % e)
+
+
 def main_linux(a):
     build = os.path.abspath(a.build or os.path.join(REPO, 'build-linux'))
     work = os.path.join(build, 'work')
@@ -43,6 +52,7 @@ def main_linux(a):
     env = {k: v for k, v in os.environ.items() if not k.startswith(('RECOMP_', 'SSBU_'))}
     env['SSBU_ROMFS'] = state['dump']['romfs']
     env['SSBU_USERDATA'] = os.path.abspath(a.userdata or os.path.join(DATA, 'userdata'))
+    env['SDL_APP_ID'] = 'tomodachi-recomp'         # the window belongs to install_desktop.sh's menu entry: its name and picture in the taskbar
     env['SSBU_RENDERER'] = 'vk'                    # (the OpenGL renderer is Windows only)
     env['SSBU_OS_CONSOLE_CORES'] = '1'
     env['SSBU_KEYBOARD_PLAYER'] = '1'
@@ -52,6 +62,7 @@ def main_linux(a):
         k, _, v = kv.partition('=')
         env[k] = v
     os.makedirs(env['SSBU_USERDATA'], exist_ok=True)
+    refresh_mods(build, env)
     cmd = [os.path.join(work, 'tomodachi_native'), os.path.join(build, 'binaries', state.get('game_version', '1.0.0'), 'main.elf'), str(a.seconds)]
     return subprocess.run(cmd, cwd=work, env=env).returncode
 
@@ -97,6 +108,7 @@ def main():
         k, _, v = kv.partition('=')
         env[k] = v
     os.makedirs(env['SSBU_USERDATA'], exist_ok=True)
+    refresh_mods(build, env)
     logs = os.path.join(build, 'logs')
     os.makedirs(logs, exist_ok=True)
     log = os.path.join(logs, time.strftime('game_%Y%m%d_%H%M%S.log'))

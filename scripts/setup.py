@@ -59,7 +59,7 @@ BNTX_PNG = 'bntx_png.exe'                 # tools/extract/bntx_png.c: the launch
 ROMFS_PROBE = ('Layout', 'Mii', 'Pack')   # folders every RomFS of the game has (a dump cut short lacks some)
 # what step_stage copies into build/work: (repository folder, folder in work, only files ending with)
 STAGE_PLAN = [('runtime', '', None), ('tools/lifter', '', None), ('tools/nro', 'ro_study', '.py'), ('tools/audit', 'tools_audit', '.py'),
-              ('fighter_sdk', 'fighter_sdk', None)]
+              ('fighter_sdk', 'fighter_sdk', None), ('third_party/fidelityfx', 'ffx', None)]
 # files the build writes that may sit in a source folder of an in-tree build (all ignored by git): not part of the tree
 GENERATED_NAMES = {'sdklift_gen.c', 'sdkdata.c', 'sdklift_install.h', 'zstd_gen.c', 'nro_registry.c', 'fake_whitelist.h', 'fake_openlist.h',
                    'difftest_gen.c', 'eh_tests.h', 'quad_tests.h', 'sdktest_data.h', 'imports_all.txt', 'sdklift_report.txt'}
@@ -259,11 +259,11 @@ def runtime_mismatch(m):
                 'published yet. Use the copy of that version (GitHub: Releases), or wait for the next runtime package' % made)
     elif rel in ('older', 'other'):
         what = ('your copy of the project is %s the prebuilt runtime (made from %s). Download the latest release of the project '
-                '(GitHub: Releases): run Tomodachi-Life-PC-Setup.exe and install into a new folder'
+                '(GitHub: Releases, KoharuRecompiler-Windows-...zip) and unpack it into a new folder'
                 % ('OLDER than' if rel == 'older' else 'a different version from', made))
     else:
         what = ('your copy of the project is older or newer than the prebuilt runtime (made from %s). Download the latest '
-                'release of the project (GitHub: Releases): run Tomodachi-Life-PC-Setup.exe and install into a NEW folder '
+                'release of the project (GitHub: Releases, KoharuRecompiler-Windows-...zip) and unpack it into a NEW folder '
                 '(not over the old one)' % made)
     if m.get('game_data_version') != game_data_version():
         return 'runtime package refused: %s (game-data interface %s, this copy has %d)' % (what, m.get('game_data_version'), game_data_version())
@@ -278,7 +278,7 @@ def runtime_mismatch(m):
         if missing and not changed:
             return ('runtime package refused: %d file(s) of the project are missing from your copy (%s): the copy is '
                     'incomplete (an unpacking that stopped, an antivirus, a file deleted by hand). Unpack the release of the '
-                    'project again into a new folder (Tomodachi-Life-PC-Setup.exe) and press INSTALL in its launcher' % (len(missing), names))
+                    'project again into a new folder (KoharuRecompiler-Windows-...zip) and open KoharuRecompiler.cmd' % (len(missing), names))
         return 'runtime package refused: %s (%d file(s) differ: %s)' % (what, len(missing) + len(changed), names)
     if m.get('tree_digest') == tree_digest():
         return None
@@ -624,6 +624,21 @@ def probe_nocrt(clang, probe):
         raise Fail('lld-link cannot link a DLL without the C runtime:\n' + (r.stdout + r.stderr)[-800:])
 
 
+def forget_other_dump(cx):
+    """A build folder converted from another main than this dump's (the update was added, or taken away): convert and every step
+    after it run again. Finished steps are otherwise skipped without a look at the dump. It is decided from the copy of main
+    that convert leaves in binaries, so a run that stopped before the new conversion was finished is not taken for one either."""
+    done = cx.state.get('done', {})
+    if 'convert' not in done:
+        return
+    old, new = os.path.join(cx.bin, 'main'), os.path.join(cx.state['dump']['exefs'], 'main')
+    if os.path.isfile(old) and sha256_file(old) == sha256_file(new):
+        return
+    for s in STEPS[STEPS.index('convert'):]:
+        done.pop(s, None)
+    say('  the build folder was made from other game files: the game is built again from these')
+
+
 def check_dump(cx):
     a = cx.a
     dump = a.dump
@@ -640,6 +655,7 @@ def check_dump(cx):
                    'closed while unpacking). Delete the dump folder and run the installer again, with about 8 GB free.'
                    % (romfs, ', '.join(lacking)))
     cx.state['dump'] = {'exefs': os.path.abspath(exefs), 'romfs': os.path.abspath(romfs)}
+    forget_other_dump(cx)
     sysdata = a.sysdata or (os.path.join(dump, 'sysdata') if dump else None)
     if sysdata and os.path.isdir(os.path.join(sysdata, 'fonts')):
         cx.state['dump']['sysdata'] = os.path.abspath(sysdata)
@@ -801,7 +817,22 @@ def copy_ffmpeg(cx):
     return len(names)
 
 
+def code_mods(cx):
+    """The code mods that come with the project (code_mods/<name>/plugin.c), ready for the Mods screen to install (modlib.py)."""
+    src = os.path.join(REPO, 'code_mods')
+    for n in sorted(os.listdir(src)) if os.path.isdir(src) else []:
+        c, out = os.path.join(src, n, 'plugin.c'), os.path.join(cx.work, 'code_mods', n)
+        if not os.path.isfile(c):
+            continue
+        os.makedirs(out, exist_ok=True)
+        how = ['-fPIC'] if cx.linux else ['-fuse-ld=lld', '-nostdlib', '-Wl,-noentry', '-ffreestanding']
+        cx.run('compile', [cx.tools['clang'], '-shared', '-O2', '-I' + os.path.join(REPO, 'runtime')] + how +
+               ['-o', os.path.join(out, 'plugin.so' if cx.linux else 'plugin.dll'), c])
+
+
 def step_compile(cx):
+    code_mods(cx)
+    cx.run('compile', [sys.executable, 'mod_points.py', 'gen_eh_o2', os.path.join(cx.bin, 'main.elf')])      # (also for a build lifted before there were any)
     cx.run('compile', [sys.executable, 'build_opt.py', 'main', str(cx.jobs)], env=build_env(cx))
     dll = os.path.join(cx.work, cx.game)
     say('  %s %.0f MB; objects %.0f MB' % (cx.game, os.path.getsize(dll) / 1048576.0, disk_mb(os.path.join(cx.work, 'obj_eh_o1'))))
@@ -868,12 +899,15 @@ def step_link(cx):
         if not os.path.exists(os.path.join(cx.work, f)):
             raise Fail('%s was not produced' % f)
     launcher_game(cx)
-    if os.path.exists(os.path.join(cx.work, 'title-logo.png')):    # the logo for the shortcuts and the game window (the exes stay as they came)
-        import launcher_art
-        try:
-            launcher_art.make_icon(cx.work)
-        except ImportError:                                         # no Pillow: no icon
-            pass
+    import launcher_art
+    try:
+        launcher_art.make_icon(cx.work)                             # for the shortcuts and the game window
+        if how == 'built here':                                     # and the exe in the file explorer (a package's exe stays as it came)
+            import make_setup
+            with open(os.path.join(cx.work, 'tomodachi.ico'), 'rb') as f:
+                make_setup.stamp(os.path.join(cx.work, EXE), None, f.read(), manifest=None)
+    except ImportError:                                             # no Pillow: no icon
+        pass
     opus = copy_opus(cx)
     ff = copy_ffmpeg(cx)
     say('  %s, SDL3.dll%s %s%s; %s %.0f MB linked here%s' % (
@@ -905,17 +939,20 @@ def build_launcher(cx):
     obj = os.path.join(cx.work, 'obj_launcher')
     os.makedirs(obj, exist_ok=True)
     try:
-        cx.run('link', [clang, '-x', 'c++', '-std=c++17', '-O2', '-w', '-D_CRT_SECURE_NO_WARNINGS', '-DLAUNCHER_VERSION="%s"' % version(),
+        cx.run('link', [clang, '-x', 'c++', '-std=gnu++17' if getattr(cx, 'mingw', None) else '-std=c++17', '-O2', '-w', '-ffile-prefix-map=%s=.' % REPO, '-D_USE_MATH_DEFINES', '-D_CRT_SECURE_NO_WARNINGS', '-DLAUNCHER_VERSION="%s"' % version(),
                         '-I' + os.path.join(REPO, 'launcher'), '-I' + os.path.join(REPO, 'third_party', 'stb'),
                         '-I' + os.path.join(sdl, 'include'), '-c', os.path.join(REPO, 'launcher', 'launcher.cpp'), '-o', os.path.join(obj, 'launcher.o')],
                log='launcher')
-        cx.run('link', [clang, os.path.join(obj, 'launcher.o'), os.path.join(sdl, 'lib', 'x64', 'SDL3.lib'), '-luser32', '-lshell32', '-lole32',
+        mingw = getattr(cx, 'mingw', None)     # make_release.py --mingw: the resource objects
+        cx.run('link', [clang, os.path.join(obj, 'launcher.o')] + mingw + [os.path.join(sdl, 'lib', 'x64', 'SDL3.lib'), '-static', '-s', '-mwindows', '-luser32', '-lshell32',
+                        '-lole32', '-lgdi32', '-ladvapi32', '-luuid', '-lurlmon', '-lshlwapi', '-lwinhttp', '-o', os.path.join(cx.work, LAUNCHER)] if mingw else
+                       [clang, os.path.join(obj, 'launcher.o'), os.path.join(sdl, 'lib', 'x64', 'SDL3.lib'), '-luser32', '-lshell32', '-lole32',
                         '-lgdi32', '-ladvapi32', '-Wl,/SUBSYSTEM:WINDOWS', '-Wl,/ENTRY:mainCRTStartup', '-o', os.path.join(cx.work, LAUNCHER)], log='launcher')
     except Fail as e:
         say('  WARNING: the launcher was not built (it needs a clang with C++17 for the MSVC library: LAUNCHER_LLVM or '
             'C:\\Program Files\\LLVM): %s' % str(e).splitlines()[0])
     try:
-        cx.run('link', [cx.tools['clang'], '-O2', '-w', '-D_CRT_SECURE_NO_WARNINGS', os.path.join(REPO, 'tools', 'extract', 'bntx_png.c'),
+        cx.run('link', [cx.tools['clang'], '-O2', '-w', '-ffile-prefix-map=%s=.' % REPO, '-D_CRT_SECURE_NO_WARNINGS', os.path.join(REPO, 'tools', 'extract', 'bntx_png.c'),
                         os.path.join(REPO, 'runtime', 'tex_decode.c'), '-I' + os.path.join(REPO, 'runtime'), '-o', os.path.join(cx.work, BNTX_PNG)],
                log='launcher')
     except Fail as e:

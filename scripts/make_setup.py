@@ -71,14 +71,13 @@ def payload(ref, out, top):
 
 
 def icon():
-    """a yellow smiling face, 16-256 px, as .ico bytes"""
-    from PIL import Image, ImageDraw
-    big = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
-    d = ImageDraw.Draw(big)
-    d.ellipse((8, 8, 248, 248), fill=(255, 200, 40, 255), outline=(240, 120, 20, 255), width=12)
-    d.ellipse((76, 70, 108, 118), fill=(60, 40, 20, 255))
-    d.ellipse((148, 70, 180, 118), fill=(60, 40, 20, 255))
-    d.arc((60, 80, 196, 200), 25, 155, fill=(60, 40, 20, 255), width=14)
+    """the project's own icon (assets/BuilderIcon.png), 16-256 px, as .ico bytes"""
+    from PIL import Image
+    im = Image.open(os.path.join(REPO, 'assets', 'BuilderIcon.png')).convert('RGBA')
+    im = im.crop(im.getbbox())
+    side = max(im.size)
+    big = Image.new('RGBA', (side, side), (0, 0, 0, 0))
+    big.paste(im, ((side - im.width) // 2, (side - im.height) // 2))
     f = io.BytesIO()
     big.save(f, format='ICO', sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
     return f.getvalue()

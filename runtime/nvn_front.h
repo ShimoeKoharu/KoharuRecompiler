@@ -171,6 +171,8 @@ void nvn_front_rt_note(Tex *t);                                             /* V
 Tex *nvn_front_alias_newest(Tex *t, long long after, int same_rw);
 int nvn_front_alias_takers(Tex *t, Tex **to, int max);
 void nvn_front_bl_scan(const uint32_t *w, size_t n, uint32_t *out, int *nout, int max);      /* Vulkan, TEX.B candidates */
+void nvn_front_pick_seen(const Tex *t, const void *lin);      /* the island's pick as the game gets it: tomo.c asks whether something is under the hand */
+int nvn_vk_invalidate_tex(Tex *t);           /* issue #50, render thread: what the GPU drew into t goes to guest memory, the game is about to read it */
 size_t nvn_front_tex_land(Tex *t, int level, int layer, const void *lin);    /* Vulkan, issue #12: GPU texels back into guest memory */
 int nvn_front_rt_cpu_format(int f);
 /* SSBU_COMPUTE_CMP=<folder> (V1 session 5): a dispatch named by the hash of its inputs; its written ranges saved once landed. */

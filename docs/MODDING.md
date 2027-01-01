@@ -1,7 +1,22 @@
 # Modding
 
 Every folder in `build\mods` (made at the first start; `build-linux/mods` on Linux) is one mod. A mod can hold files, code,
-or both. To turn a mod off, move its folder out.
+or both. KoharuRecompiler's Mods page manages them; so does `python scripts/modlib.py` (`list`, `add <file or folder>`, `on`, `off`,
+`up`, `down`, `remove`, `refresh`, `island <mod> [<item>] [--as <resident to replace>]`).
+
+`mods.txt` in that folder holds the order and what is on. The game reads it at its start; a mod higher in the list wins. Without
+the file every folder counts, by name.
+
+## Mii parts and icons
+
+Several mods can add Mii parts at once. The tables they all change (the parts list, the order of parts, the editor's icons,
+the table of file sizes) are put together into `mods/.merged`, before every start and after every change in the list. Do not
+edit that folder: it is made again. A part pack is a folder with a `part.json` for each part.
+
+## Shared Miis and creations
+
+`.ltd` files (ShareMii) and pictures do not lie over the game's files: **Add to island**, or `modlib.py island`, writes them into the
+save. The game must be closed and the island saved once. They stay in the save when the mod is removed.
 
 ## Files: textures, models, text, sound, gameplay data
 
@@ -9,7 +24,7 @@ The first `romfs` folder inside a mod lies over the game's files, in the layout 
 (LayeredFS): `build\mods\MyMod\romfs\...` or `build\mods\MyMod\atmosphere\contents\010051F0207B2000\romfs\...`. A file of a
 mod replaces the game's file of the same path, whatever it is: textures, models (`Model\`), layouts, messages, sounds, and
 gameplay parameters (`Parameter\`, `GameData\`, `AI\`, the `.bgyml` files). When two mods change the same file, the one whose
-folder name comes first wins. Mods for the Switch game work as they are.
+folder is higher in the list wins. Mods for the Switch game work as they are.
 
 `exefs` patches cannot work: the game's code is translated ahead of time, so there is no machine code to patch. Use a plugin.
 
@@ -40,6 +55,9 @@ Function addresses are those of the game's `main.elf` (`0x71xxxxxxxx`, in any di
 must be the one running (`game_text_size` tells 1.0.0 and 1.0.4 apart). In a hook, `c->x[0..7]` are the arguments and
 `c->x[0]` the result; guest addresses are host addresses, so `*(int *)(uintptr_t)c->x[0]` reads the game's memory directly;
 `api->call(c, addr)` calls one of the game's functions.
+
+`api->hook` takes the start of a function. `api->hook_at(addr, fn, user)` takes a place inside one; only the places listed in
+`tools/lifter/mod_points.py` have it, and a new place needs the game to be built again. `code_mods/size_by_height` is an example.
 
 Build on Windows (no C runtime needed unless you use it):
 

@@ -29,6 +29,11 @@ int gfx_present_api(void);               /* present_api = auto 0 | dxgi 1 | open
 float gfx_widescreen(void);               /* widescreen = off 0 | auto -1 (nvn_gl.c wide_k, display.c) */
 int gfx_ff_speed(void);                   /* fast_forward = 2 | 3 | 4: the speed while the fast-forward key is held */
 void gfx_ff_set(int n);                   /* changed while running (PC Settings) */
+int gfx_upscaler(void); void gfx_upscaler_set(int v);              /* UP_* of upscalers.h (from 2 on read at start) */
+#define GFX_UPSCALERS 7
+extern const char *const gfx_upscaler_ini[GFX_UPSCALERS];      /* the names in graphics.ini */
+float gfx_sharpness(void); void gfx_sharpness_set(float v);        /* sharpness = 0 .. 1 */
+int gfx_frame_generation(void); void gfx_frame_generation_set(int on);
 int gfx_mouse(void);                      /* mouse = off 0 | on 1 (nnhid.c: the mouse steers the hand) */
 void gfx_mouse_set(int on);
 int gfx_fast_menus(void);

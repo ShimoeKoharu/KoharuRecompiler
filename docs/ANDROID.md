@@ -1,5 +1,7 @@
 # Tomodachi Life on Android handhelds
 
+**This is the original project's guide. The Android build has not been tried with KoharuRecompiler's changes.**
+
 A native Android app for Android gaming handhelds (Retroid, AYN, Anbernic and the like): the game's code is translated
 to C and compiled from your own dump, as on Windows and Linux, and it draws with Vulkan. No emulator inside.
 

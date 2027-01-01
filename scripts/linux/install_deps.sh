@@ -10,24 +10,29 @@
 #   scripts/linux/install_deps.sh --no-system      skip step 1 (you install the packages yourself)
 #   scripts/linux/install_deps.sh --steamos-host   on a Steam Deck: use pacman on SteamOS itself instead of stopping with
 #                                                  the advice to build in a distrobox container
+#   scripts/linux/install_deps.sh --yes            do not ask in the terminal (the installer window; TOMO_SUDO=pkexec: the
+#                                                  desktop's password window instead of sudo)
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEPS="$REPO/deps"
 SYSTEM=1
 STEAMOS_HOST=0
+NOASK=""
 for arg in "$@"; do
     case "$arg" in
         --no-system) SYSTEM=0 ;;
         --steamos-host) STEAMOS_HOST=1 ;;
-        -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --yes) NOASK=--noconfirm ;;
+        -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option $arg" >&2; exit 2 ;;
     esac
 done
 
 say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 SUDO=""
-[ "$(id -u)" = 0 ] || SUDO=sudo
+[ "$(id -u)" = 0 ] || SUDO="${TOMO_SUDO:-sudo}"
+need() { echo "system packages to install: $*"; }      # installer_core.py NEED_PACKAGES
 
 # ---------------------------------------------------------------------------------------------- 1. system packages
 if [ "$SYSTEM" = 1 ]; then
@@ -56,9 +61,15 @@ if [ "$SYSTEM" = 1 ]; then
             EXTRA="vulkan-radeon libpulse"
             echo "  Steam Deck: also $EXTRA"
         fi
+        PKGS="clang lld pkgconf sdl3 ffmpeg glslang vulkan-icd-loader libglvnd opus python git curl $EXTRA"
         # shellcheck disable=SC2086
-        $SUDO pacman -S --needed clang lld pkgconf sdl3 ffmpeg glslang vulkan-icd-loader libglvnd opus \
-            python git curl $EXTRA
+        MISSING="$(pacman -T $PKGS || true)"   # nothing missing: no password
+        if [ -n "$MISSING" ]; then
+            # shellcheck disable=SC2086
+            need $MISSING
+            # shellcheck disable=SC2086
+            $SUDO pacman -S --needed $NOASK $MISSING
+        fi
     elif command -v apt-get >/dev/null; then
         say "Debian/Ubuntu-based system ($PRETTY_NAME): apt"
         PKGS="clang lld pkg-config libavformat-dev libavcodec-dev libswscale-dev libswresample-dev
@@ -70,14 +81,28 @@ if [ "$SYSTEM" = 1 ]; then
                   libxtst-dev libxkbcommon-dev libwayland-dev libdecor-0-dev libegl-dev libgbm-dev libdrm-dev libasound2-dev
                   libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev libibus-1.0-dev"
         fi
-        $SUDO apt-get update
-        # shellcheck disable=SC2086
-        $SUDO apt-get install -y $PKGS
+        MISSING=""
+        for p in $PKGS; do
+            [ "$(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null)" = installed ] || MISSING="$MISSING $p"
+        done
+        if [ -n "$MISSING" ]; then             # one command: the password is asked once
+            # shellcheck disable=SC2086
+            need $MISSING
+            # shellcheck disable=SC2086
+            $SUDO sh -c 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"' sh $MISSING
+        fi
     elif command -v dnf >/dev/null; then
         say "Fedora-based system ($PRETTY_NAME): dnf"
-        $SUDO dnf install -y clang lld pkgconf-pkg-config SDL3-devel libavformat-free-devel \
-            libavcodec-free-devel libswscale-free-devel libswresample-free-devel libavutil-free-devel glslang-devel \
-            vulkan-loader-devel libglvnd-devel opus python3 git curl
+        PKGS="clang lld pkgconf-pkg-config SDL3-devel libavformat-free-devel
+              libavcodec-free-devel libswscale-free-devel libswresample-free-devel libavutil-free-devel glslang-devel
+              vulkan-loader-devel libglvnd-devel opus python3 git curl"
+        # shellcheck disable=SC2086
+        if ! rpm -q --whatprovides $PKGS >/dev/null 2>&1; then
+            # shellcheck disable=SC2086
+            need $PKGS
+            # shellcheck disable=SC2086
+            $SUDO dnf install -y $PKGS
+        fi
     else
         say "Unknown distribution ($PRETTY_NAME): install these yourself, then run again with --no-system"
         echo "  clang, pkg-config, development files of: SDL3, FFmpeg (libavformat libavcodec libswscale"

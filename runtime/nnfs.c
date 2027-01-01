@@ -126,21 +126,50 @@ static int find_romfs(const char *dir, int depth, char *out) {
     return found;
 }
 static int name_cmp(const void *a, const void *b) { return _stricmp((const char *)a, (const char *)b); }
-static void mods_find(void) {
-    const char *env = getenv("TOMO_MODS");
-    char root[MAX_PATH], pat[MAX_PATH + 4], names[MODS_MAX][MAX_PATH];
-    int n = 0;
+/* The mods to use, in order (also the code mods', tomo.c). <root>\mods.txt is written by the Mods screen (scripts/modlib.py): a
+ * line is +<folder> (on) or -<folder> (off), the first wins; folders it does not name come after them in name order, on. Without
+ * the file: all in name order. <root>\.merged (the Mods screen's too: tables several mods change, put together) is before all. */
+int mods_names(const char *root, char names[][MAX_PATH], int max) {
+    static char seen[256][MAX_PATH];
+    char pat[MAX_PATH + 16], line[MAX_PATH + 8];
+    int n = 0, listed, known = 0;
     WIN32_FIND_DATAA fd;
-    snprintf(root, sizeof root, "%s", env && env[0] ? env : "..\\mods");
-    if (!env || !env[0]) CreateDirectoryA(root, NULL);      /* so a player finds where mods go */
+    snprintf(pat, sizeof pat, "%s\\.merged", root);
+    DWORD at = GetFileAttributesA(pat);
+    if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY) && n < max) snprintf(names[n++], MAX_PATH, ".merged");
+    snprintf(pat, sizeof pat, "%s\\mods.txt", root);
+    FILE *f = fopen(pat, "rb");
+    while (f && known < 256 && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if ((line[0] != '+' && line[0] != '-') || !line[1] || line[1] == '.' || strpbrk(line + 1, "/\\")) continue;
+        snprintf(seen[known++], MAX_PATH, "%s", line + 1);
+        snprintf(pat, sizeof pat, "%s\\%s", root, line + 1);
+        at = GetFileAttributesA(pat);
+        if (line[0] == '+' && at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY) && n < max) snprintf(names[n++], MAX_PATH, "%s", line + 1);
+    }
+    if (f) fclose(f);
+    listed = n;
     snprintf(pat, sizeof pat, "%s\\*", root);
     HANDLE h = FindFirstFileA(pat, &fd);
-    printf("mods: the folder is %s%s\n", root, h == INVALID_HANDLE_VALUE ? " (empty, or it cannot be read)" : "");
-    if (h == INVALID_HANDLE_VALUE) return;
-    do if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != '.' && n < MODS_MAX) snprintf(names[n++], MAX_PATH, "%s", fd.cFileName);
-    while (FindNextFileA(h, &fd));
+    if (h == INVALID_HANDLE_VALUE) return n;
+    do {
+        int old = 0;
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
+        for (int i = 0; i < known && !old; i++) old = !_stricmp(seen[i], fd.cFileName);
+        if (!old && n < max) snprintf(names[n++], MAX_PATH, "%s", fd.cFileName);
+    } while (FindNextFileA(h, &fd));
     FindClose(h);
-    qsort(names, (size_t)n, MAX_PATH, name_cmp);
+    qsort(names + listed, (size_t)(n - listed), MAX_PATH, name_cmp);
+    return n;
+}
+static void mods_find(void) {
+    const char *env = getenv("TOMO_MODS");
+    char root[MAX_PATH];
+    static char names[MODS_MAX][MAX_PATH];
+    snprintf(root, sizeof root, "%s", env && env[0] ? env : "..\\mods");
+    if (!env || !env[0]) CreateDirectoryA(root, NULL);      /* so a player finds where mods go */
+    int n = mods_names(root, names, MODS_MAX);
+    printf("mods: the folder is %s (%d in use)\n", root, n);
     for (int i = 0; i < n; i++) {
         char dir[MAX_PATH];
         snprintf(dir, sizeof dir, "%s\\%s", root, names[i]);
@@ -150,12 +179,17 @@ static void mods_find(void) {
 }
 
 static void fs_roots(void) {
-    if (g_rom_root[0]) return;
+    static SRWLOCK lock = SRWLOCK_INIT; static volatile LONG done;      /* a second thread waits until the mods are known: it would open the game's own file */
+    if (InterlockedCompareExchange(&done, 0, 0)) return;
+    AcquireSRWLockExclusive(&lock);
+    if (done) { ReleaseSRWLockExclusive(&lock); return; }
     const char *env = getenv("SSBU_ROMFS"), *user = getenv("SSBU_USERDATA");
     strncpy(g_rom_root, env && env[0] ? env : "..\\romfs", MAX_PATH - 1);
     strncpy(g_user_root, user && user[0] ? user : "..\\userdata", MAX_PATH - 1);
     CreateDirectoryA(g_user_root, NULL);
     mods_find();
+    InterlockedExchange(&done, 1);
+    ReleaseSRWLockExclusive(&lock);
 }
 const char *fs_user_root(void) { fs_roots(); return g_user_root; }
 

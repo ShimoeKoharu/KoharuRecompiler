@@ -15,17 +15,20 @@ import time
 
 from Crypto.Cipher import AES
 
+sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'scripts'))
+import find_inputs  # noqa: E402
+from package_check import need_space  # noqa: E402
+
+
 def _key_files(name):
     """Where a keys file may be, first match wins: SSBU_PROD_KEYS / SSBU_TITLE_KEYS (a file), ~/.switch, then the key folders of
-    the emulators (yuzu family, Ryujinx). scripts/find_inputs.py reports the same places."""
+    the emulators (yuzu family, Ryujinx) on Windows and Linux: the places scripts/find_inputs.py knows."""
     env = os.environ.get('SSBU_PROD_KEYS' if name == 'prod.keys' else 'SSBU_TITLE_KEYS')
     if env:
         yield env
-    yield os.path.join(os.path.expanduser('~'), '.switch', name)
-    ad = os.environ.get('APPDATA') or os.path.join(os.path.expanduser('~'), 'AppData', 'Roaming')
-    for emu in ('eden', 'Eden', 'yuzu', 'suyu', 'sudachi', 'citron', 'torzu', 'sumi', 'lime'):
-        yield os.path.join(ad, emu, 'keys', name)
-    yield os.path.join(ad, 'Ryujinx', 'system', name)
+    emulators = sorted(find_inputs.emulator_dirs(), key=lambda e: e[0] != 'eden')      # still updated, unlike yuzu: its keys are newer
+    for folder in find_inputs.keys_dirs(emulators):      # ~/.switch comes first
+        yield os.path.join(folder, name)
 
 
 def load_keys(name='prod.keys'):
@@ -51,7 +54,15 @@ TITLE_KEYS, _ = load_keys('title.keys')           # rights id (32 hex) -> encryp
 def need_keys():
     if 'header_key' not in KEYS:
         raise SystemExit("prod.keys not found (looked in ~/.switch, the emulators' key folders, SSBU_PROD_KEYS): "
-                         'dump it from your own console, see BUILDING.md')
+                         'dump it from your own console and put it in ~/.switch')
+
+
+def require_key(name):
+    need_keys()
+    if name not in KEYS:
+        raise SystemExit('%s has no %s: the keys are older than this game. Dump prod.keys again from your own console, '
+                         'updated to a firmware that runs the game.' % (KEYS_PATH or 'prod.keys', name))
+    return KEYS[name]
 
 
 def xts_decrypt(key, data, sector, sector_size=0x200):
@@ -212,7 +223,9 @@ class Nca:
                     self.name = n
                     break
         h = xts_decrypt(KEYS['header_key'], nsp.read(self.name, 0, 0xC00), 0)
-        assert h[0x200:0x204] == b'NCA3'
+        if h[0x200:0x204] != b'NCA3':
+            raise SystemExit('%s cannot be decrypted: the header_key of %s does not fit it, or the file is damaged'
+                             % (self.name, KEYS_PATH or 'prod.keys'))
         self.header = h
         gen = max(max(h[0x206], h[0x220]) - 1, 0)
         rights = h[0x230:0x240]
@@ -223,9 +236,9 @@ class Nca:
             else:                                         # no ticket in the package (a loose .nca): title.keys
                 tkey = TITLE_KEYS.get(rights.hex())
             assert tkey, 'ticket / title key for this NCA (rights id %s) not found' % rights.hex()
-            self.key = AES.new(KEYS['titlekek_%02x' % gen], AES.MODE_ECB).decrypt(tkey)
+            self.key = AES.new(require_key('titlekek_%02x' % gen), AES.MODE_ECB).decrypt(tkey)
         else:
-            area = AES.new(KEYS['key_area_key_application_%02x' % gen], AES.MODE_ECB).decrypt(h[0x300:0x340])
+            area = AES.new(require_key('key_area_key_application_%02x' % gen), AES.MODE_ECB).decrypt(h[0x300:0x340])
             self.key = area[0x20:0x30]
         self.sections = []
         for i in range(4):
@@ -371,6 +384,8 @@ def extract(base, update, out_dir, list_only=False):
         print('  %14d  %s' % (size, path))
     if list_only:
         return
+    os.makedirs(out_dir, exist_ok=True)
+    need_space(out_dir, total + (1 << 30))
     t0 = time.time()
     done = 0
     for path, offset, size in entries:
