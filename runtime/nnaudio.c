@@ -23,8 +23,12 @@
  * (the same as in the public SDK headers): +0 next, +8 data, +0x10 capacity, +0x18 data size, +0x20 data offset.
  *
  * Host side: every appended buffer is copied (6 channels are mixed down to stereo) and handed to waveOut at once.
- * A buffer is "released" when the device has finished playing its copy, in the order it was appended; the
- * guest's event is signalled then. Without an output device the buffers are released by the clock instead.
+ * A buffer is "released" by the clock, at the steady pace of the console's output, in the order it was appended; the
+ * guest's event is signalled then. NOT when the device has taken its copy (that was the rule until 2027-01-01): Super Mario
+ * RPG keeps 3 buffers of 5 ms in line, a PC takes 21 ms at once (SDL: 1024 frames), and every such piece ended in 6 ms of
+ * silence (304 frames), 47 times a second, with the whole sound at 70 % of its speed. So a cushion of sound stays queued
+ * at the device (CUSHION_MS, more when it still runs dry), and the clock leans up to 2 % to keep it at that size: the
+ * device's clock and ours are never quite the same (the pitch stays: only the pace at which the game is asked changes).
  *
  * Environment: SSBU_WAV=<file>          write the first 30 s of what is played to a WAV file
  *              SSBU_AUDIO_CHANNELS=6    grant 6 channels when the game asks for them (default: stereo, the game
@@ -69,17 +73,22 @@ void os_signal_event(uint64_t key);
 #define BUF_OFFSET 0x20
 #define SAMPLE_FORMAT_PCM16 2                         /* nn::audio::SampleFormat_PcmInt16 */
 #define SLOTS 64                                      /* more than the game's maximum of 16 buffers */
+#define HOSTS 256                                     /* copies queued at the device */
+#define CUSHION_MS 50                                 /* sound queued at the device: more than two of its pieces (1024 frames = 21 ms) */
+#define CUSHION_MAX_MS 150
 #define WAV_SECONDS 30
 
+typedef struct {
+    uint64_t guest;                                   /* the guest's AudioOutBuffer */
+    LONGLONG due;                                     /* when it has been "played" */
+    unsigned frames;
+} Slot;
 typedef struct {
     WAVEHDR hdr;
     int16_t *pcm;                                     /* host copy, stereo */
     size_t capacity;                                  /* bytes allocated for pcm */
-    uint64_t guest;                                   /* the guest's AudioOutBuffer */
-    LONGLONG due;                                     /* clock-driven mode: when it has been "played" */
-    unsigned frames;
     int prepared;
-} Slot;
+} Host;
 
 static CRITICAL_SECTION g_lock;
 static uint64_t g_audio_out, g_event, g_device_event;
@@ -88,10 +97,14 @@ static HWAVEOUT g_wave;
 static HANDLE g_wake;
 static Slot g_slots[SLOTS];
 static unsigned g_head, g_tail;                       /* playing queue: slots head..tail-1 (mod SLOTS) */
+static Host g_hosts[HOSTS];
+static unsigned g_hhead, g_htail;                     /* the device's queue, the same way */
+static unsigned g_cushion;                            /* frames to keep there */
+static double g_level;                                /* frames there, smoothed (the device takes them in lumps) */
 static uint64_t g_released[SLOTS];
 static unsigned g_rel_head, g_rel_tail;
 static LARGE_INTEGER g_freq;
-static LONGLONG g_clock_due;
+static LONGLONG g_clock_due, g_first_due, g_last_append;
 int display_ff(void);                            /* display.c: fast-forward factor, 1 = none */
 static float g_volume = 1.0f;                         /* output volume of the active device */
 static int g_host_percent = -1;                      /* U1: the host volume set at open (0..100), -1 before; nnaudio_set_volume changes it */
@@ -99,16 +112,11 @@ static const char g_device_name[] = "AudioTvOutput";
 /* statistics, protected by g_lock */
 static unsigned long long g_total_appended, g_total_released, g_total_dropped, g_nonsilent_seconds;
 static unsigned g_sec_appended, g_sec_released, g_sec_peak, g_sec_polls, g_sec_empty;
-/* Underruns (bounded round 2026-10-09): the device played every buffer it had while the output was started, i.e. the
- * game did not append the next one in time; the listener hears a gap until the next AppendAudioOutBuffer. Counted from
- * the first buffer with sound on (before it the game's mixer may legitimately idle). audio_report prints them. */
-static unsigned long long g_underruns, g_underrun_ticks, g_underrun_longest;
-static LONGLONG g_empty_since;
 static unsigned g_queue_max;
-/* A second, stricter measure: at an append, the DEVICE's own play position (waveOutGetPosition, samples) had already
- * reached the end of everything handed to it: the output really ran out of samples (waveOut marks a buffer "done" when
- * its own pipeline has taken it, which can be earlier than the moment it is heard). */
-static unsigned long long g_frames_submitted, g_starved;
+/* At an append, the DEVICE's own play position (waveOutGetPosition, samples) had already reached the end of everything
+ * handed to it: the output ran out of samples and the listener heard a gap. Counted from the first buffer with sound on.
+ * audio_report prints it. */
+static unsigned long long g_frames_submitted, g_starved, g_skipped;
 static FILE *g_wav;
 static int g_tone_left, g_heard;
 static unsigned long long g_tone_phase;
@@ -133,7 +141,7 @@ static void wav_header(void) {
 static int16_t sat16(int v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
 
 /* Copies a guest buffer to host stereo samples; returns the number of frames and the peak amplitude. */
-static unsigned convert(Slot *s, const int16_t *in, size_t bytes, unsigned *peak_out) {
+static unsigned convert(Host *s, const int16_t *in, size_t bytes, unsigned *peak_out) {
     unsigned frames = (unsigned)(bytes / (2u * (unsigned)g_channels)), peak = 0;
     size_t need = (size_t)frames * 4;
     if (need > s->capacity || !s->pcm) {
@@ -185,19 +193,52 @@ static int collect_finished(int everything) {
     LONGLONG now = now_ticks();
     while (g_head != g_tail) {
         Slot *s = &g_slots[g_head % SLOTS];
-        if (!everything) {
-            if (s->prepared) { if (!(s->hdr.dwFlags & WHDR_DONE)) break; }
-            else if (!g_started || now < s->due) break;
-        }
-        if (s->prepared) { waveOutUnprepareHeader(g_wave, &s->hdr, sizeof s->hdr); s->prepared = 0; }
+        if (!everything && (!g_started || now < s->due)) break;
         g_released[g_rel_tail++ % SLOTS] = s->guest;
         g_head++;
         g_total_released++;
         g_sec_released++;
         n++;
     }
-    if (n && !everything && g_head == g_tail && g_started && g_heard && !g_empty_since) { g_underruns++; g_empty_since = now; }
+    while (g_hhead != g_htail) {
+        Host *h = &g_hosts[g_hhead % HOSTS];
+        if (h->prepared) {
+            if (!everything && !(h->hdr.dwFlags & WHDR_DONE)) break;
+            waveOutUnprepareHeader(g_wave, &h->hdr, sizeof h->hdr);
+            h->prepared = 0;
+        }
+        g_hhead++;
+    }
     return n;
+}
+
+/* Frames the device still has to play. Caller holds g_lock. */
+static unsigned device_level(void) {
+    MMTIME mt;
+    memset(&mt, 0, sizeof mt);
+    mt.wType = TIME_SAMPLES;
+    if (waveOutGetPosition(g_wave, &mt, sizeof mt) != MMSYSERR_NOERROR || mt.wType != TIME_SAMPLES) return g_cushion;
+    unsigned left = (unsigned)g_frames_submitted - (unsigned)mt.u.sample;      /* (the position has 32 bits: a day of sound) */
+    return left > 0x7fffffffu ? 0 : left;
+}
+/* Hands a filled copy to the device. Caller holds g_lock. */
+static void host_write(Host *h, unsigned frames) {
+    memset(&h->hdr, 0, sizeof h->hdr);
+    h->hdr.lpData = (LPSTR)h->pcm;
+    h->hdr.dwBufferLength = frames * 4;
+    if (waveOutPrepareHeader(g_wave, &h->hdr, sizeof h->hdr) != MMSYSERR_NOERROR) return;
+    if (waveOutWrite(g_wave, &h->hdr, sizeof h->hdr) != MMSYSERR_NOERROR) { waveOutUnprepareHeader(g_wave, &h->hdr, sizeof h->hdr); return; }
+    h->prepared = 1;
+    g_htail++;
+    g_frames_submitted += frames;
+}
+/* The cushion as silence, before the first sound and when the device ran dry. Caller holds g_lock. */
+static void host_silence(unsigned frames) {
+    Host *h = &g_hosts[g_htail % HOSTS];
+    if (g_htail - g_hhead >= HOSTS || !frames) return;
+    if ((size_t)frames * 4 > h->capacity) { free(h->pcm); h->capacity = (size_t)frames * 4; h->pcm = malloc(h->capacity); }
+    memset(h->pcm, 0, (size_t)frames * 4);
+    host_write(h, frames);
 }
 
 static DWORD WINAPI audio_thread(LPVOID arg) {
@@ -269,6 +310,9 @@ static void audio_OpenDefaultAudioOut(Ctx *c) {       /* (AudioOut *, nn::os::Sy
     g_channels = want_channels == 6 && (g_grant6 || (env && atoi(env) == 6)) ? 6 : 2;
     g_head = g_tail = g_rel_head = g_rel_tail = 0;
     g_frames_submitted = 0;
+    g_hhead = g_htail = 0;
+    g_cushion = (unsigned)(g_rate * CUSHION_MS / 1000);
+    g_level = g_cushion;
     g_started = 0;
     g_clock_due = 0;
     os_init_event(g_event, 1);
@@ -335,13 +379,30 @@ static void audio_AppendAudioOutBuffer(Ctx *c) {      /* (AudioOut *, AudioOutBu
     int ok = 0;
     EnterCriticalSection(&g_lock);
     if (g_open && g_tail - g_head < SLOTS && data && size) {
+        static Host none;                             /* (no device, or its queue is full: the copy is only looked at) */
+        unsigned level = 0;
+        if (g_wave) {
+            collect_finished(0);
+            level = device_level();
+            if (!level) {                             /* dry (or the very start): the cushion first, a bigger one when that was heard */
+                if (g_started && g_heard && g_frames_submitted) {
+                    g_starved++;
+                    if (g_starved <= 20) printf("nn::audio: the device ran dry at %.2f s; the game's last buffer came %.0f ms ago, cushion %.0f ms\n",
+                                                (double)(now_ticks() - g_first_due) / (double)g_freq.QuadPart, (double)(now_ticks() - g_last_append) * 1000.0 / (double)g_freq.QuadPart, g_cushion * 1000.0 / g_rate);
+                    g_cushion += (unsigned)(g_rate / 100);
+                    if (g_cushion > (unsigned)(g_rate * CUSHION_MAX_MS / 1000)) g_cushion = (unsigned)(g_rate * CUSHION_MAX_MS / 1000);
+                }
+                host_silence(g_cushion);
+                g_level = level = g_cushion;
+            }
+        }
         Slot *s = &g_slots[g_tail % SLOTS];
+        Host *h = g_wave && g_htail - g_hhead < HOSTS ? &g_hosts[g_htail % HOSTS] : &none;
         unsigned peak = 0;
-        unsigned frames = convert(s, (const int16_t *)(uintptr_t)data, (size_t)size, &peak);
+        unsigned frames = convert(h, (const int16_t *)(uintptr_t)data, (size_t)size, &peak);
         s->guest = buf;
         s->frames = frames;
-        s->prepared = 0;
-        if (g_tone_left > 0) { g_tone_left--; peak = add_tone(s->pcm, frames, peak); }
+        if (g_tone_left > 0) { g_tone_left--; peak = add_tone(h->pcm, frames, peak); }
         if (peak && !g_heard) { g_heard = 1; printf("nn::audio: first buffer with sound (buffer %llu, peak %u)\n", g_total_appended, peak); }
         {   /* TEST ONLY, SSBU_AUDIO_HASH=<file> (round "four players"): one line per buffer the game hands to the device:
              * index, frames, peak, FNV-1a 64 of the game's own samples (before our stereo copy). Compares the mixer's output
@@ -357,38 +418,28 @@ static void audio_AppendAudioOutBuffer(Ctx *c) {      /* (AudioOut *, AudioOutBu
             }
         }
         if (g_wav && g_wav_bytes < (unsigned long long)WAV_SECONDS * (unsigned)g_rate * 4) {
-            fwrite(s->pcm, 4, frames, g_wav);
+            fwrite(h->pcm, 4, frames, g_wav);
             g_wav_bytes += (unsigned long long)frames * 4;
         }
         int ff = display_ff();
         if (g_wave && !(ff > 1 && (g_total_appended % (unsigned)ff) != 0)) {      /* fast-forward: every ff-th buffer is heard */
-            if (g_started && g_heard && g_frames_submitted) {
-                MMTIME mt;
-                memset(&mt, 0, sizeof mt);
-                mt.wType = TIME_SAMPLES;
-                if (waveOutGetPosition(g_wave, &mt, sizeof mt) == MMSYSERR_NOERROR && mt.wType == TIME_SAMPLES && (unsigned long long)mt.u.sample >= g_frames_submitted) g_starved++;
-            }
-            g_frames_submitted += frames;
-            memset(&s->hdr, 0, sizeof s->hdr);
-            s->hdr.lpData = (LPSTR)s->pcm;
-            s->hdr.dwBufferLength = frames * 4;
-            if (waveOutPrepareHeader(g_wave, &s->hdr, sizeof s->hdr) == MMSYSERR_NOERROR) {
-                if (waveOutWrite(g_wave, &s->hdr, sizeof s->hdr) == MMSYSERR_NOERROR) s->prepared = 1;
-                else waveOutUnprepareHeader(g_wave, &s->hdr, sizeof s->hdr);
-            }
+            if (h == &none || level > g_cushion + (unsigned)(g_rate / 5)) g_skipped++;      /* (200 ms too much, after a device that stood still: not heard late for ever) */
+            else host_write(h, frames);
         }
-        if (!s->prepared) {                           /* clock-driven: one buffer after the other in real time */
-            LONGLONG now = now_ticks();
-            if (g_clock_due < now) g_clock_due = now;
-            g_clock_due += (LONGLONG)frames * g_freq.QuadPart / g_rate / (ff > 1 ? ff : 1);
+        {   /* one buffer after the other in real time; a game up to 100 ms late catches up, so the cushion is whole again at once */
+            LONGLONG now = now_ticks(), late = g_freq.QuadPart / 10;
+            double lean = 0;
+            if (g_wave && g_started) {
+                g_level += (level - g_level) * 0.01;      /* (some 200 a second: half a second) */
+                lean = (g_level - g_cushion) / g_cushion * 0.05;
+                if (lean > 0.02) lean = 0.02; else if (lean < -0.02) lean = -0.02;
+            }
+            if (g_clock_due < now - late) g_clock_due = now;
+            g_clock_due += (LONGLONG)((double)frames * (double)g_freq.QuadPart / g_rate * (1.0 + lean) / (ff > 1 ? ff : 1));
             s->due = g_clock_due;
         }
         g_tail++;
-        if (g_empty_since) {
-            unsigned long long gap = (unsigned long long)(now_ticks() - g_empty_since);
-            g_underrun_ticks += gap; if (gap > g_underrun_longest) g_underrun_longest = gap;
-            g_empty_since = 0;
-        }
+        g_last_append = now_ticks();
         if (g_tail - g_head > g_queue_max) g_queue_max = g_tail - g_head;
         g_total_appended++;
         g_sec_appended++;
@@ -406,9 +457,9 @@ void audio_report(FILE *out) {
     if (!g_total_appended) return;
     double f = g_freq.QuadPart ? (double)g_freq.QuadPart : 1.0;
     fprintf(out, "nn::audio: %d Hz, %d channels granted, 16-bit; %llu buffers appended, %llu released, %llu refused; deepest queue %u buffers; "
-                 "underruns (device ran dry while started, after the first sound): %llu, %.1f ms in all, longest %.1f ms; %llu s with sound\n",
+                 "%.1f buffers a second; cushion at the device %.0f ms, now %.0f ms; %llu left out; %llu s with sound\n",
             g_rate, g_channels, g_total_appended, g_total_released, g_total_dropped, g_queue_max,
-            g_underruns, (double)g_underrun_ticks * 1000.0 / f, (double)g_underrun_longest * 1000.0 / f, g_nonsilent_seconds);
+            g_first_due ? (double)g_total_appended * f / (double)(now_ticks() - g_first_due) : 0.0, g_cushion * 1000.0 / g_rate, g_level * 1000.0 / g_rate, g_skipped, g_nonsilent_seconds);
     fprintf(out, "nn::audio: appends that found the device's own play position at the end of everything submitted (the output had no samples left): %llu of %llu\n", g_starved, g_total_appended);
 }
 
@@ -416,7 +467,8 @@ static void audio_StartAudioOut(Ctx *c) {             /* (AudioOut *) -> Result 
     EnterCriticalSection(&g_lock);
     if (g_open && !g_started) {
         g_started = 1;
-        g_clock_due = now_ticks();                    /* clock-driven buffers queued before the start begin now */
+        g_clock_due = now_ticks();                    /* buffers queued before the start begin now */
+        if (!g_first_due) g_first_due = g_clock_due;
         for (unsigned i = g_head; i != g_tail; i++) {
             Slot *s = &g_slots[i % SLOTS];
             g_clock_due += (LONGLONG)s->frames * g_freq.QuadPart / g_rate;
