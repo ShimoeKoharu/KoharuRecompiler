@@ -10,7 +10,7 @@
     <folder>/romfs/    the title's RomFS, the update applied if you have it
     optional: <folder>/sysdata/fonts (your console's system fonts; without them the open-source ones of runtime/fonts_open
               are used)
-The game builds this port runs: 1.0.0 (the base game alone) and 1.0.4 (update v262144).
+Which game: --game <id> (default tomodachi); the games and the versions of each are in scripts/games.py.
 
 Nothing of the game is stored in the repository: every step below derives its files from the dump, into <repo>/build
 (ignored by git). Steps run in this order and are resumable (a finished step is skipped; --redo <step> repeats it,
@@ -44,19 +44,15 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, 'scripts'))
-import build_location  # noqa: E402  (the install location chosen in the installer window)
+import games  # noqa: E402  (what differs from game to game)
 STEPS = ['deps', 'stage', 'convert', 'tables', 'lift', 'sdk', 'compile', 'link', 'prepare']
-# The game builds this port handles, told apart by the size of main's code (the first segment of the converted dump).
-# 1.0.0 is the reference build: the game addresses written in the runtime are 1.0.0 addresses, and tomo.c's tomo_hook()
-# maps them to 1.0.4. sdk is the same module in both builds.
-GAME_BUILDS = {0x25ce6a0: '1.0.0', 0x256d250: '1.0.4'}
-SDK_TEXT_SIZE = 0x661ff0
+# The builds of each game are in games.py, told apart by the size of main's code (the first segment of the converted dump).
+# The program files have the same names for every game (one prebuilt runtime serves them all; each game has its own folder).
 EXE = 'tomodachi_native.exe'
 GAME_DLL = 'tomodachi_game.dll'
 LINUX_EXE, LINUX_GAME = 'tomodachi_native', 'tomodachi_game.so'      # --target linux: ELF, beside them ssbu_glslang.so
 LAUNCHER = 'TomodachiLauncher.exe'
 BNTX_PNG = 'bntx_png.exe'                 # tools/extract/bntx_png.c: the launcher's logo out of the game's texture archive
-ROMFS_PROBE = ('Layout', 'Mii', 'Pack')   # folders every RomFS of the game has (a dump cut short lacks some)
 # what step_stage copies into build/work: (repository folder, folder in work, only files ending with)
 STAGE_PLAN = [('runtime', '', None), ('tools/lifter', '', None), ('tools/nro', 'ro_study', '.py'), ('tools/audit', 'tools_audit', '.py'),
               ('fighter_sdk', 'fighter_sdk', None), ('third_party/fidelityfx', 'ffx', None)]
@@ -115,9 +111,10 @@ class Ctx:
     def __init__(self, a):
         self.a = a
         self.linux = getattr(a, 'target', 'windows') == 'linux'
-        # --build, else the install location chosen in the installer window (build_location.txt), else <repo>/build;
-        # --target linux: <repo>/build-linux
-        self.build = os.path.abspath(a.build or (os.path.join(REPO, 'build-linux') if self.linux else build_location.get()))
+        self.g = games.get(getattr(a, 'game', None))
+        # --build, else the game's own folder (games.py): Windows the install location chosen in the installer window
+        # (build_location.txt), else <repo>/build; --target linux <repo>/build-linux; other games beside it
+        self.build = os.path.abspath(a.build or self.g.build_dir(self.linux))
         self.exe, self.game = (LINUX_EXE, LINUX_GAME) if self.linux else (EXE, GAME_DLL)
         self.work = os.path.join(self.build, 'work')
         self.logs = os.path.join(self.build, 'logs')
@@ -125,7 +122,7 @@ class Ctx:
         self.state = {}
         if os.path.exists(self.state_file):
             with open(self.state_file) as f:
-                self.state = json.load(f)
+                self.state, _ = moved_state(json.load(f), self.build)
         self.jobs = a.jobs or default_jobs()
         self.lift_jobs = self.jobs
         self.tools = {}                          # located tools, filled by deps
@@ -639,6 +636,31 @@ def forget_other_dump(cx):
     say('  the build folder was made from other game files: the game is built again from these')
 
 
+def here_now(path, build):
+    """A path written down when the build folder was somewhere else: the same file in the folder's present place. Written down are
+    full paths, so moving or renaming the program's folder broke a finished build."""
+    if not path or os.path.exists(path):
+        return path
+    parts = path.replace('\\', '/').split('/')
+    for root, name in ((build, os.path.basename(build)), (REPO, os.path.basename(REPO))):
+        for i in range(len(parts) - 1, 0, -1):
+            if parts[i] == name:
+                new = os.path.join(root, *parts[i + 1:])
+                if os.path.exists(new):
+                    return new
+    return path
+
+
+def moved_state(state, build):
+    """state.json with every path that moved along with the folder put right. Returns (state, whether anything changed)."""
+    def fix(v):
+        if isinstance(v, dict):
+            return {k: fix(x) for k, x in v.items()}
+        return here_now(v, build) if isinstance(v, str) and os.path.isabs(v) else v
+    new = dict(state, **{k: fix(state[k]) for k in ('dump', 'tools', 'sdk_roots') if k in state})
+    return new, new != state
+
+
 def check_dump(cx):
     a = cx.a
     dump = a.dump
@@ -649,7 +671,7 @@ def check_dump(cx):
     for f in ('main', 'sdk', 'main.npdm'):
         if not os.path.isfile(os.path.join(exefs, f)):
             raise Fail('%s not found: the ExeFS folder needs the files main, sdk and main.npdm' % os.path.join(exefs, f))
-    lacking = [d for d in ROMFS_PROBE if not os.path.isdir(os.path.join(romfs, d))]
+    lacking = [d for d in cx.g.romfs if not os.path.isdir(os.path.join(romfs, d))]
     if lacking:
         raise Fail('%s lacks the game\'s folders %s: the game files were not unpacked to the end (a full disk, or the window '
                    'closed while unpacking). Delete the dump folder and run the installer again, with about 8 GB free.'
@@ -717,12 +739,13 @@ def step_convert(cx):
         out = cx.run('convert', [sys.executable, conv, os.path.join(d['exefs'], name), os.path.join(tmp, name + '.elf')], cwd=REPO, log='convert_' + name)
         seg0 = next((l for l in out.splitlines() if l.startswith('seg 0')), '')
         got = int(seg0.split('size ')[1].split()[0], 16) if 'size ' in seg0 else 0
-        known = GAME_BUILDS.get(got) if name == 'main' else got == SDK_TEXT_SIZE
+        known = cx.g.builds.get(got) if name == 'main' else got in cx.g.sdk_sizes
         if 'MISMATCH' in out or not known:
-            raise Fail('%s is not a build this port knows (code size %#x, or a segment hash mismatch): it handles Tomodachi Life: '
-                       'Living the Dream %s. Your dump is from another version (an update this port does not know yet). '
-                       'Fix: give the installer the base game alone (1.0.0), or the base game AND the 1.0.4 update (v262144)'
-                       % (name, got, ' and '.join(sorted(GAME_BUILDS.values()))))
+            raise Fail('%s is not a build this port knows (code size %#x, or a segment hash mismatch): it handles %s %s. '
+                       'Your dump is from another version (an update this port does not know yet, or no update). '
+                       'Fix: give the installer the base game%s AND the %s update (v%d)'
+                       % (name, got, cx.g.name, ' and '.join(sorted(cx.g.builds.values())),
+                          ' alone (1.0.0), or the base game' if '1.0.0' in cx.g.builds.values() else '', cx.g.update, cx.g.update_version))
         if name == 'main':
             version = known
         say('  %s -> %s.elf   code %.1f MB, segment hashes ok' % (name, name, got / 1048576.0))
@@ -1052,7 +1075,7 @@ ALWAYS = {'deps', 'stage'}               # cheap, and they fill the in-memory co
 def how_to_run(cx):
     say('')
     if cx.linux:
-        say('Start the game: ./play.sh   (scripts/linux/install_desktop.sh adds it to your application menu)')
+        say('Start the game: ./play.sh%s   (scripts/linux/install_desktop.sh adds it to your application menu)' % ('' if cx.g.id == games.DEFAULT else ' --game ' + cx.g.id))
         return
     say('Start the game: %s in %s (or the "Tomodachi Life" shortcut the installer makes).' % (LAUNCHER, cx.work))
     say('The shaders are compiled: the game starts in seconds (after a graphics driver update it prepares them once more).')
@@ -1061,10 +1084,11 @@ def how_to_run(cx):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    games.add_option(ap)
     ap.add_argument('--target', choices=('windows', 'linux'), default='windows', help='linux: a native Linux build in <repo>/build-linux')
     ap.add_argument('--dump', help='folder with exefs\\ and romfs\\ (and optionally sysdata\\) dumped from your console')
     ap.add_argument('--exefs'), ap.add_argument('--romfs'), ap.add_argument('--sysdata')
-    ap.add_argument('--build', help='build folder (default: the install location of build_location.txt, else <repo>/build)')
+    ap.add_argument('--build', help='build folder (default: the game\'s own, scripts/games.py)')
     ap.add_argument('--jobs', type=int, help='parallel compiler jobs (default min(24, cpus, one per 1.75 GB of RAM))')
     ap.add_argument('--llvm', help='LLVM 9.0.0 folder (bin\\clang.exe)')
     ap.add_argument('--sdl3', help='SDL3 development package (VC) folder: include\\, lib\\x64\\')

@@ -7,22 +7,28 @@ import os
 import re
 import shutil
 import struct
+import sys
 
-BASE_ID = 0x010051F0207B2000                 # Tomodachi Life: Living the Dream
-UPDATE_ID = 0x010051F0207B2800               # its update
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'scripts'))
+import games  # noqa: E402
+
 CHUNK = 8 << 20
 
 
-def title_kind(title_id):
-    return {BASE_ID: 'base', UPDATE_ID: 'update'}.get(title_id, 'other')
+def title_kind(title_id, game=None):
+    return (game or games.get()).kind(title_id)
 
 
-def nca_kind(nca):
+def nca_title(nca):
+    """The title id a Program NCA (romfs_extract.Nca) says it belongs to."""
+    rights = nca.header[0x230:0x240]
+    return struct.unpack('>Q', rights[:8])[0] if any(rights) else struct.unpack('<Q', nca.header[0x210:0x218])[0]
+
+
+def nca_kind(nca, game=None):
     """'base', 'update' or 'other' for a Program NCA (romfs_extract.Nca). An update's Program NCA carries the game's own
     program id: its rights id (when it has one) or its patch RomFS tells it apart."""
-    rights = nca.header[0x230:0x240]
-    title = struct.unpack('>Q', rights[:8])[0] if any(rights) else struct.unpack('<Q', nca.header[0x210:0x218])[0]
-    kind = title_kind(title)
+    kind = title_kind(nca_title(nca), game)
     if kind == 'base' and any(s['type'] == 0 and s['crypto'] == 4 for s in nca.sections):
         return 'update'
     return kind

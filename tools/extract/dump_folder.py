@@ -1,6 +1,6 @@
 """Make the dump folder that scripts/setup.py --dump expects, from your own title packages (PR #38, Acid236).
 
-    python dump_folder.py <base.nsp|base.xci> [<update.nsp|update.xci>] <dump folder> [--exefs-only] [--firmware <folder>]
+    python dump_folder.py <base.nsp|base.xci> [<update.nsp|update.xci>] <dump folder> [--exefs-only] [--firmware <folder>] [--game <id>]
 
 Writes <dump>/exefs/ (the ExeFS of the update's Program NCA, or the base game's without an update: main, sdk, rtld,
 main.npdm) and <dump>/romfs/ (the base RomFS with the update applied, romfs_extract.py). With --firmware, the system fonts of a firmware dump go to
@@ -18,6 +18,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import package_check as check  # noqa: E402
+import games  # noqa: E402  (package_check put scripts/ on the path)
 import romfs_extract as rx  # noqa: E402
 
 
@@ -42,7 +43,8 @@ def extract_exefs(nca, out_dir):
 
 
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    game = games.get(sys.argv[sys.argv.index('--game') + 1]) if '--game' in sys.argv else games.get()
+    args = [a for i, a in enumerate(sys.argv[1:]) if not a.startswith('--') and sys.argv[i] != '--game']
     if '--firmware' in sys.argv:
         fw = sys.argv[sys.argv.index('--firmware') + 1]
         args = [a for a in args if a != fw]
@@ -56,11 +58,13 @@ def main():
     base = rx.Nca(rx.open_package(base_path))
     update = rx.Nca(rx.open_package(update_path)) if update_path else None
     for path, nca in ((base_path, base), (update_path, update)):
-        if nca and check.nca_kind(nca) == 'other':
-            raise SystemExit('%s is another title, not Tomodachi Life: Living the Dream' % path)
+        if nca and check.nca_kind(nca, game) == 'other':
+            other = games.of_title(check.nca_title(nca))
+            raise SystemExit('%s is %s, not %s%s' % (path, other.name if other else 'another title', game.name,
+                                                     ': go back and choose that game' if other else ''))
 
     def patch(n):
-        return check.nca_kind(n) == 'update'
+        return check.nca_kind(n, game) == 'update'
     if update and patch(base) and not patch(update):  # given the other way round
         print('base and update were given the other way round: swapped')
         base, update = update, base
@@ -69,7 +73,7 @@ def main():
     if update and patch(base):
         raise SystemExit('both files are updates: give the game itself and one update')
     if update and not patch(update):
-        raise SystemExit('neither file is an update: give the game itself, and the update 1.0.4 if you have it')
+        raise SystemExit('neither file is an update: give the game itself, and the update %s if you have it' % game.update)
     for label, nca in (('base', base), ('update', update)):
         if nca:
             print('%-6s %s  program NCA %s, title %016x' % (label, type(nca.nsp).__name__.upper(), nca.name,

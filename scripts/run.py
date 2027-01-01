@@ -21,11 +21,11 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import build_location  # noqa: E402
+import games  # noqa: E402
+import setup  # noqa: E402  (moved_state)
 
 EXE, GAME_DLL, LAUNCHER = 'tomodachi_native.exe', 'tomodachi_game.dll', 'TomodachiLauncher.exe'
 LINUX = sys.platform.startswith('linux')
-DATA = os.path.join(os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'), 'tomodachi-recomp')      # Linux saves
 
 
 def refresh_mods(build, env):
@@ -37,8 +37,23 @@ def refresh_mods(build, env):
         print('mods: the shared tables were not made again: %s' % e)
 
 
-def main_linux(a):
-    build = os.path.abspath(a.build or os.path.join(REPO, 'build-linux'))
+def read_state(build):
+    """<build>/state.json; when the program's folder was moved since, its paths are put right and written back."""
+    path = os.path.join(build, 'state.json')
+    with open(path) as f:
+        state, moved = setup.moved_state(json.load(f), build)
+    if moved:
+        try:
+            with open(path + '.tmp', 'w') as f:
+                json.dump(state, f, indent=1)
+            os.replace(path + '.tmp', path)
+        except OSError:                        # a folder that cannot be written to: right for this start all the same
+            pass
+    return state
+
+
+def main_linux(a, g):
+    build = os.path.abspath(a.build or g.build_dir(True))
     work = os.path.join(build, 'work')
     if not (os.path.isfile(os.path.join(work, 'tomodachi_native')) and os.path.isfile(os.path.join(build, 'state.json'))):
         print('The game is not built yet (looked in %s): run scripts/linux/install.sh <your dump folder> first.' % build)
@@ -47,12 +62,12 @@ def main_linux(a):
     if gone:
         print('The game files are incomplete: %s missing in %s. Run scripts/linux/install.sh again: it makes them again.' % (', '.join(gone), work))
         return 1
-    with open(os.path.join(build, 'state.json')) as f:
-        state = json.load(f)
+    state = read_state(build)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('RECOMP_', 'SSBU_'))}
     env['SSBU_ROMFS'] = state['dump']['romfs']
-    env['SSBU_USERDATA'] = os.path.abspath(a.userdata or os.path.join(DATA, 'userdata'))
-    env['SDL_APP_ID'] = 'tomodachi-recomp'         # the window belongs to install_desktop.sh's menu entry: its name and picture in the taskbar
+    env['KOHARU_GAME_NAME'] = g.name
+    env['SSBU_USERDATA'] = os.path.abspath(a.userdata or os.path.join(g.data_dir(), 'userdata'))
+    env['SDL_APP_ID'] = g.app_id()         # the window belongs to install_desktop.sh's menu entry: its name and picture in the taskbar
     env['SSBU_RENDERER'] = 'vk'                    # (the OpenGL renderer is Windows only)
     env['SSBU_OS_CONSOLE_CORES'] = '1'
     env['SSBU_KEYBOARD_PLAYER'] = '1'
@@ -74,10 +89,12 @@ def main():
     ap.add_argument('--userdata', help='the save folder (default <build>\\userdata, the launcher\'s)')
     ap.add_argument('--seconds', type=int, default=0, help='stop after this many seconds (0 = play until you quit)')
     ap.add_argument('--env', action='append', default=[], help='NAME=VALUE for the game, may be repeated')
+    games.add_option(ap)
     a = ap.parse_args()
+    g = games.get(a.game)
     if LINUX:
-        return main_linux(a)
-    build = os.path.abspath(a.build or build_location.get())
+        return main_linux(a, g)
+    build = os.path.abspath(a.build or g.build_dir(False))
     work = os.path.join(build, 'work')
     if not (os.path.isfile(os.path.join(work, EXE)) and os.path.isfile(os.path.join(build, 'state.json'))):
         print('The game is not built yet (looked in %s): start "Tomodachi Life Launcher.exe" and press INSTALL first.' % build)
@@ -89,16 +106,16 @@ def main():
               'and allow it), or the installation stopped before the end. Start "Tomodachi Life Launcher.exe" and press\n'
               'INSTALL: it makes the missing files again in a few minutes.' % (', '.join(gone), work))
         return 1
-    if not a.direct and os.path.isfile(os.path.join(work, LAUNCHER)):
+    if g.id == games.DEFAULT and not a.direct and os.path.isfile(os.path.join(work, LAUNCHER)):      # (the launcher is Tomodachi Life's)
         subprocess.Popen([os.path.join(work, LAUNCHER)], cwd=work, close_fds=True)
         return 0
-    with open(os.path.join(build, 'state.json')) as f:
-        state = json.load(f)
+    state = read_state(build)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('RECOMP_', 'SSBU_'))}
     romfs = state['dump']['romfs']
     if not os.path.isdir(romfs) and os.path.isdir(os.path.join(build, 'dump', 'romfs')):
         romfs = os.path.join(build, 'dump', 'romfs')       # the folder was moved: state.json still names the old place
     env['SSBU_ROMFS'] = romfs
+    env['KOHARU_GAME_NAME'] = g.name
     env['SSBU_USERDATA'] = os.path.abspath(a.userdata or os.path.join(build, 'userdata'))
     env['SSBU_OS_CONSOLE_CORES'] = '1'
     env['SSBU_KEYBOARD_PLAYER'] = '1'

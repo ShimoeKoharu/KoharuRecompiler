@@ -66,6 +66,7 @@ REPO = os.path.dirname(HERE)
 DEPS = os.path.join(REPO, 'deps')
 sys.path.insert(0, HERE)        # the python.org embeddable package does not put the script's folder on sys.path
 import build_location  # noqa: E402
+import games  # noqa: E402
 # The install location: the build folder (dump, work, logs, saves, the .nsz decompression cache). --build-dir, else the one
 # remembered in build_location.txt (the installer window's "Install location"), else <repo>\build. set_build() changes it.
 BUILD = build_location.get()
@@ -451,7 +452,7 @@ def step_inputs(cx):
                 cx.blockers.append('missing: ' + what)
         if base:
             notes.append('base game: %s (%s)' % (base, why_b))
-        notes.append('update: %s (%s)' % (upd, why_u) if upd else 'update: none, the game is built as 1.0.0 (the update 1.0.4 is optional)')
+        notes.append('update: %s (%s)' % (upd, why_u) if upd else 'update: none, the game is built as 1.0.0 (the update %s is optional)' % find_inputs.GAME.update)
         cx.base, cx.update, cx.keys = base, upd, keys
         if keys:
             notes.append('prod.keys: %s (%s)' % (keys, 'given' if a.keys else 'found on this PC'))
@@ -968,6 +969,8 @@ def step_build(cx, P):
 
 # ------------------------------------------------------------------------------------------------------ 9. shortcuts
 def step_shortcuts(cx):
+    if games.get().id != games.DEFAULT:
+        return 'skip', 'start the game from the window (shortcuts are made for games that can be played)'
     import shortcuts
     res = shortcuts.create_all(REPO, dry=cx.a.dry_run)
     for l in res:
@@ -1023,11 +1026,12 @@ def make_plan(cx):
 
 def parse(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
+    games.add_option(ap)
     ap.add_argument('--no-gui', action='store_true', help='never open a dialog (the installer window passes this)')
     ap.add_argument('--progress-json', action='store_true', help='also print "##ssbu {json}" progress lines')
     ap.add_argument('--dry-run', action='store_true', help='say what each step would do ("would ..."), change nothing')
     ap.add_argument('--base', help='the base game: .xci / .nsp / .nsz / .nca, or a folder holding it')
-    ap.add_argument('--update', help='the update 1.0.4 (optional): .nsp / .nsz / .nca, or a folder holding it')
+    ap.add_argument('--update', help='the game\'s update: .nsp / .nsz / .nca, or a folder holding it')
     ap.add_argument('--keys', help='your prod.keys (used where it is, never copied)')
     ap.add_argument('--dump', help='a dump folder you already have (exefs\\ and romfs\\ inside)')
     ap.add_argument('--firmware', help='your firmware folder (.nca files) or the extracted system fonts')
@@ -1068,6 +1072,7 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     a = parse(argv)
     PROG = P = Prog(a.progress_json)
+    os.environ['KOHARU_GAME'] = games.get(a.game).id         # every script started from here works on this game
     if a.build_dir:                              # the install location chosen in the window: used now and remembered
         set_build(os.path.expandvars(a.build_dir.strip().strip('"')))
         if not a.dry_run:
@@ -1079,6 +1084,8 @@ def main(argv=None):
                 P.emit(ev='error', msg='the install location %s cannot be used: %s' % (BUILD, e),
                        hint='Choose another folder (one you can write to, on a drive with enough free space) and start again.')
                 return 1
+    if games.get().id != games.DEFAULT:          # (--build-dir and build_location.txt name Tomodachi Life's folder; the others lie beside it)
+        set_build(games.get().build_dir(False))
     st = State(a.dry_run)
     cx = Ctx(a, st)
     try:
@@ -1119,8 +1126,9 @@ def main(argv=None):
         cx.st.save()
     except OSError:
         pass
-    say('Done: start "Tomodachi Life.exe" in this folder (or the Tomodachi Life shortcut)')
-    P.emit(ev='done', ok=True, msg='Ready: start "Tomodachi Life.exe"')
+    how = 'start "Tomodachi Life.exe" in this folder (or the Tomodachi Life shortcut)' if games.get().id == games.DEFAULT else 'start the game from the builder window'
+    say('Done: ' + how)
+    P.emit(ev='done', ok=True, msg='Ready: ' + how)
     return 0
 
 

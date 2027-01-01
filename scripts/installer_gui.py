@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The installer window: Game files > Build > Play, and Mods. Started by ./KoharuRecompiler.sh (Linux) or KoharuRecompiler.cmd (Windows).
+"""The installer window: Game > Game files > Build > Play, and Mods and Updates. Started by ./KoharuRecompiler.sh (Linux) or KoharuRecompiler.cmd (Windows).
 What it checks and starts is in installer_core.py; this file is only what you see. Python's standard library alone (tkinter):
 it opens before anything is installed. Everything is drawn on one canvas; rounded shapes are small pictures made here,
 because tkinter has none."""
@@ -15,6 +15,7 @@ import zlib
 from tkinter import filedialog, font as tkfont
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import games  # noqa: E402
 import installer_core as core  # noqa: E402
 
 NAME = 'KoharuRecompiler'
@@ -116,7 +117,7 @@ class App:
         root.configure(bg=BG)
         self.k = max(0.8, min(root.winfo_fpixels('1i') / 96.0, root.winfo_screenheight() * 0.9 / 720, root.winfo_screenwidth() * 0.96 / 880))
         root.geometry('%dx%d' % (self.px(880), self.px(720)))
-        root.minsize(self.px(760), self.px(720))
+        root.minsize(self.px(850), self.px(720))
         have = set(tkfont.families(root))
         self.sans = next((f for f in ('Inter', 'Segoe UI', 'Noto Sans', 'Cantarell', 'Ubuntu', 'DejaVu Sans') if f in have), 'TkDefaultFont')
         self.mono = next((f for f in ('JetBrains Mono', 'Cascadia Mono', 'Consolas', 'Noto Sans Mono', 'DejaVu Sans Mono') if f in have), 'TkFixedFont')
@@ -137,7 +138,7 @@ class App:
         self.log = tk.Text(self.cv, bg=CARD, fg=GREY, relief='flat', bd=0, highlightthickness=0, font=(self.mono, -self.px(11)), wrap='none',
                            state='disabled', selectbackground=PINK, selectforeground=ON_PINK, cursor='arrow')
         self.kind, self.light, self.shortcut = 'file', False, True
-        self.page = 'play' if core.is_built() else 'files'
+        self.g, self.page = games.get(), 'game'
         self.error = None                      # (field, text)
         self.run, self.prog, self.failed, self.details, self.asking = None, None, '', False, None
         self.count = (0, 0)
@@ -282,7 +283,7 @@ class App:
 
     # -------------------------------------------------------------------------------- what the buttons do
     def choice(self):
-        return core.Choice(self.kind, *(self.var[n].get() for n in ('game', 'update', 'keys', 'folder')), light=self.light, shortcut=self.shortcut)
+        return core.Choice(self.kind, *(self.var[n].get() for n in ('game', 'update', 'keys', 'folder')), light=self.light, shortcut=self.shortcut, title=self.g.id)
 
     def browse(self, n, title, types):
         near = self.var[n].get() or next((self.var[o].get() for o in ('game', 'update', 'folder') if self.var[o].get()), '')
@@ -333,7 +334,7 @@ class App:
 
     def play(self):
         try:
-            subprocess.Popen(core.play_command(), cwd=core.REPO, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            subprocess.Popen(core.play_command(g=self.g), cwd=core.REPO, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              **({} if os.name == 'nt' else {'start_new_session': True}))
         except OSError as e:
             return self.set(error=('play', 'The game could not be started: %s' % e))
@@ -374,6 +375,13 @@ class App:
         if page == 'mods':
             self.mod_do('refresh' if self.mods is None else 'list')
 
+    def choose_game(self, g):
+        if g is not self.g:                    # the files chosen for another game are not this one's (the keys are)
+            self.g, self.kind, self.failed = g, 'file', ''
+            for n in ('game', 'update', 'folder'):
+                self.var[n].set('')
+        self.go('play' if core.is_built(g=g) else 'files')
+
     def msvc(self):
         try:
             subprocess.Popen(['cmd', '/k'] + WINGET, creationflags=getattr(subprocess, 'CREATE_NEW_CONSOLE', 0))
@@ -409,7 +417,7 @@ class App:
                 self.log.configure(state='disabled')
             if self.run and self.prog.step == 'compile' and time.time() - getattr(self, 'seen', 0) > 1:
                 self.seen = time.time()
-                count = core.compiled()
+                count = core.compiled(core.build_dir(g=self.g))
                 if count[1] and count != self.count:
                     self.count = count
                     self.prog.part(count[0] / count[1])
@@ -434,21 +442,22 @@ class App:
         self.w = min(self.W - 88, 900)
         self.x = (self.W - self.w) / 2
         self.header()
-        {'files': self.page_files, 'build': self.page_build, 'play': self.page_play, 'mods': self.page_mods}[self.page]()
+        {'game': self.page_game, 'files': self.page_files, 'build': self.page_build, 'play': self.page_play, 'mods': self.page_mods}[self.page]()
 
     def header(self):
         s = 30
         self.cv.create_image(self.px(self.x), self.px(20), anchor='nw', image=self.pic('icon', self.px(s), self.app_icon))
         self.text(self.x + s + 11, 20 + s / 2, NAME, 11, WHITE, True, 'w')
-        names = [('files', 'Game files'), ('build', 'Build'), ('play', 'Play'), ('mods', 'Mods')]
+        names = [('game', 'Game'), ('files', 'Game files'), ('build', 'Build'), ('play', 'Play'), ('mods', 'Mods')]
         widths = [self.wide(l, 10, True) + 32 for _, l in names]
-        total = sum(widths) + 3 * 22 + 10
+        total = sum(widths) + (len(names) - 1) * 22 + 10
         x = max((self.W - total) / 2, self.x + 200)
         self.box(x, 15, total, 40, CARD, LINE, 20)
         x += 5
         for i, ((page, label), w) in enumerate(zip(names, widths)):
             here = page == self.page
-            can = not here and not self.run and (page == 'files' or (page in ('play', 'mods') and core.is_built()))
+            can = not here and not self.run and (page in ('game', 'files') or (page == 'play' and core.is_built(g=self.g)) or
+                                                     (page == 'mods' and core.is_built()))
             over = focus = False
             if can:
                 over, focus = self.hit('step:' + page, x, 20, w, 30, lambda p=page: self.go(p))
@@ -456,10 +465,10 @@ class App:
                 self.box(x, 20, w, 30, PINK if here else HOVER, None, 15, CARD)
             self.text(x + w / 2, 35, label, 10, ON_PINK if here else TEXT if can else DIM, here, 'center')
             x += w
-            if i < 2:
+            if i < 3:
                 self.mark(x + 2, 26, 18, CHEVRON, DIM, CARD, 0.09)
                 x += 22
-            elif i == 2:                       # (not a step: a page of its own)
+            elif i < len(names) - 1:           # (not a step: a page of its own)
                 self.cv.create_line(self.px(x + 11), self.px(27), self.px(x + 11), self.px(43), fill='#45454d')
                 x += 22
 
@@ -495,8 +504,26 @@ class App:
         self.text(x + 32, y + 1, label, 10.5, TEXT)
         self.text(x + 32, y + 23, sub, 9, GREY, width=w - 32)
 
+    def page_game(self):
+        y = self.title('Choose a game', 'You need your own copy of it. Each game is built by itself, and you can build more than one.')
+        h = 78
+        for g in games.GAMES:
+            over, focus = self.hit('game:' + g.id, self.x, y, self.w, h, lambda g=g: self.choose_game(g))
+            bg = FIELD if over else CARD
+            self.box(self.x, y, self.w, h, bg, PINK if focus or over else LINE, 10)
+            self.text(self.x + 24, y + 28, g.name, 12.5, WHITE, True, 'w')
+            self.text(self.x + 24, y + 53, g.note, 10, GREY, anchor='w')
+            built = core.is_built(g=g)
+            tag = 'Built' if built else 'Playable' if g.playable else 'Early'
+            w = self.wide(tag, 9.5, True) + 26
+            x = self.x + self.w - 56 - w
+            self.box(x, y + h / 2 - 13, w, 26, PINK if built else HOVER, None, 13, bg)
+            self.text(x + w / 2, y + h / 2, tag, 9.5, ON_PINK if built else WHITE if g.playable else GREY, True, 'center')
+            self.mark(self.x + self.w - 42, y + h / 2 - 10, 20, CHEVRON, WHITE if over or focus else DIM, bg, 0.09)
+            y += h + 12
+
     def page_files(self):
-        self.title('Build your game', 'Choose your own copy of Tomodachi Life: Living the Dream. The rest happens by itself, once.')
+        self.title('Build your game', 'Choose your own copy of %s. The rest happens by itself, once.' % self.g.name)
         y = 160
         self.label(self.x, y, 'GAME FILES')
         y += 22
@@ -516,7 +543,7 @@ class App:
         pk = ('Switch game files', '*.xci *.nsp *.nsz')
         if self.kind == 'file':
             self.field('game', y, 'Game', 'The game itself', 'Choose your game file', pk)
-            self.field('update', y + 46, 'Update', 'Optional: the 1.0.4 update', 'Choose the update file', pk)
+            self.field('update', y + 46, 'Update', '%sthe %s update' % ('Optional: ' if '1.0.0' in self.g.builds.values() else 'Needed: ', self.g.update), 'Choose the update file', pk)
             self.field('keys', y + 92, 'Keys', 'prod.keys from your own Switch', 'Choose your prod.keys', ('Switch keys', '*.keys'))
         else:
             self.field('folder', y, 'Folder', 'The folder with exefs and romfs inside', 'Choose the unpacked folder', None)
@@ -524,18 +551,19 @@ class App:
         y += 152
         self.label(self.x, y, 'OPTIONS')
         half = (self.w - 24) / 2
-        self.tickbox('shortcut', self.x, y + 26, half, self.shortcut, 'Add to my apps and desktop' if core.LINUX else 'Add shortcuts',
-                     'Start the game like any other program.', lambda: self.set(shortcut=not self.shortcut))
-        self.tickbox('light', self.x + half + 24, y + 26, half, self.light, 'Keep my PC fast while it builds',
+        if self.g.playable:
+            self.tickbox('shortcut', self.x, y + 26, half, self.shortcut, 'Add to my apps and desktop' if core.LINUX else 'Add shortcuts',
+                         'Start the game like any other program.', lambda: self.set(shortcut=not self.shortcut))
+        self.tickbox('light', self.x + (half + 24 if self.g.playable else 0), y + 26, half, self.light, 'Keep my PC fast while it builds',
                      'Uses half of your processor, so it takes longer.', lambda: self.set(light=not self.light))
         b = self.H - 64
         if self.error:
             self.text(self.x, b - 34, self.error[1], 10, RED, width=self.w)
-        free = core.free_gb()
-        built = core.is_built()
-        low = free < core.NEED_GB and not built
-        self.bar(self.x, b + 16, 130, 6, core.NEED_GB / max(free, core.NEED_GB))
-        self.text(self.x + 144, b + 19, 'Needs %d GB · %d GB free' % (core.NEED_GB, free), 9.5, RED if low else GREY, anchor='w')
+        free, need = core.free_gb(), self.g.need_gb
+        built = core.is_built(g=self.g)
+        low = free < need and not built
+        self.bar(self.x, b + 16, 130, 6, need / max(free, need))
+        self.text(self.x + 144, b + 19, 'Needs %d GB · %d GB free' % (need, free), 9.5, RED if low else GREY, anchor='w')
         bw = 156
         self.button('build', self.x + self.w - bw, b, bw, 38, 'Build the game', self.build, True, 10.5)
         self.text(self.x + self.w - bw - 16, b + 19, '15 min to 2 hours, once', 9.5, DIM, anchor='e')

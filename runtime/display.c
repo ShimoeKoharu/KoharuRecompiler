@@ -360,6 +360,13 @@ void display_fit(int sw, int sh, int dw, int dh, int out[4]) {      /* the large
         if (memcmp(last, out, sizeof last) && said++ < 20) { memcpy(last, out, sizeof last); printf("display: picture %dx%d at %d,%d in %dx%d\n", out[2], out[3], out[0], out[1], dw, dh); fflush(stdout); }
     }
 }
+static const char *window_title(void) {                 /* KOHARU_GAME_NAME: the game chosen in the builder (scripts/run.py) */
+    static char t[96];
+    const char *set = getenv("SSBU_TITLE"), *game = getenv("KOHARU_GAME_NAME");
+    if (set) return set;
+    snprintf(t, sizeof t, "%.80s (native)", game && game[0] ? game : "Tomodachi Life: Living the Dream");
+    return t;
+}
 static char g_title_note[72];                       /* after the frame counter in the title (net_relay.c: the Local Play room code) */
 void display_room_note(const char *s) { snprintf(g_title_note, sizeof g_title_note, "%s", s ? s : ""); }
 /* display_mouse: a point of the cw x ch client area -> the game's 1280x720 screen, 0 when it is off the picture */
@@ -589,7 +596,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     GetModuleFileNameA(NULL, exe, sizeof exe);
     const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe, *show = getenv("SSBU_SHOW");
     int visible = show ? atoi(show) != 0 : (!_stricmp(base, "tomodachi_native.exe") || !_stricmp(base, "ssbu_native.exe") || !_stricmp(base, "ssbu_user.exe") || !_stricmp(base, "ssbu_native_rb.exe"));      /* (_rb: the rollback pair a player starts) */
-    snprintf(g_title, sizeof g_title, "%s", getenv("SSBU_TITLE") ? getenv("SSBU_TITLE") : "Tomodachi Life: Living the Dream (native)");
+    snprintf(g_title, sizeof g_title, "%s", window_title());
     wchar_t wtitle[96];
     MultiByteToWideChar(CP_ACP, 0, g_title, -1, wtitle, 96);
     if (visible) {
@@ -729,7 +736,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
         flags |= go->window_mode == 2 ? SDL_WINDOW_FULLSCREEN : SDL_WINDOW_BORDERLESS;
     }
     printf("display: window %s, client %dx%d (graphics.ini), SDL video driver %s\n", go->window_mode == 2 ? "fullscreen" : go->window_mode ? "borderless" : "windowed", cw, ch, SDL_GetCurrentVideoDriver());
-    snprintf(g_title, sizeof g_title, "%s", getenv("SSBU_TITLE") ? getenv("SSBU_TITLE") : "Tomodachi Life: Living the Dream (native)");
+    snprintf(g_title, sizeof g_title, "%s", window_title());
     SDL_Window *w = SDL_CreateWindow(g_title, cw, ch, flags);
     if (!w) { printf("display: SDL_CreateWindow failed: %s\n", SDL_GetError()); fflush(stdout); ExitProcess(5); }
     SDL_AddEventWatch(close_watch, NULL);

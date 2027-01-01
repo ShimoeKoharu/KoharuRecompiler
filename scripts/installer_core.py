@@ -17,10 +17,9 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-import build_location  # noqa: E402
+import games  # noqa: E402
 
 LINUX = sys.platform.startswith('linux')
-NEED_GB = 15
 GAME_TYPES = ('.xci', '.nsp', '.nsz')
 NEED_PACKAGES = 'system packages to install: '            # install_deps.sh prints it before it asks for the password
 STAGES = ['Check this PC', 'Unpack the game', 'Translate the game\'s code', 'Build the game', 'Finishing touches']
@@ -32,18 +31,19 @@ ORDER = list(STEPS)
 
 
 class Choice:
-    """What was chosen in the window."""
-    def __init__(self, kind='file', game='', update='', keys='', folder='', light=False, shortcut=True):
+    """What was chosen in the window. title: which game (games.py); game: the file of it."""
+    def __init__(self, kind='file', game='', update='', keys='', folder='', light=False, shortcut=True, title=games.DEFAULT):
+        self.g = games.get(title)
         self.kind, self.game, self.update, self.keys, self.folder = kind, game.strip(), update.strip(), keys.strip(), folder.strip()
         self.light, self.shortcut = light, shortcut
 
 
-def build_dir(linux=LINUX):
-    return os.path.join(REPO, 'build-linux') if linux else build_location.get()
+def build_dir(linux=LINUX, g=None):
+    return (g or games.get()).build_dir(linux)
 
 
-def is_built(linux=LINUX):
-    work = os.path.join(build_dir(linux), 'work')
+def is_built(linux=LINUX, g=None):
+    work = os.path.join(build_dir(linux, g), 'work')
     names = ('tomodachi_native', 'tomodachi_game.so') if linux else ('tomodachi_native.exe',)
     return all(os.path.exists(os.path.join(work, n)) for n in names)
 
@@ -96,6 +96,17 @@ def problem(c):
             return field, 'The %s file can\'t be found. Choose it again.' % name
         if not path.lower().endswith(GAME_TYPES):
             return field, 'The %s file should end in .xci, .nsp or .nsz.' % name
+    for field, path in (('game', c.game), ('update', c.update)):         # files named the usual way say which game they are
+        for t in re.findall(r'\[(0[0-9A-Fa-f]{15})\]', os.path.basename(path)):
+            other = games.of_title(int(t, 16))
+            if other and other is not c.g:
+                return field, 'That file is %s, not %s. Go back to Game and choose it there.' % (other.name, c.g.name)
+            if other and field == 'game' and int(t, 16) == c.g.update_id:
+                return field, 'That file is the update. Choose the game itself here, and the update below.'
+            if other and field == 'update' and int(t, 16) == c.g.base_id:
+                return field, 'That file is the game itself. Choose it above, and its update here.'
+    if not c.update and '1.0.0' not in c.g.builds.values():
+        return 'update', '%s needs its %s update as well. Choose the update file.' % (c.g.short, c.g.update)
     if c.update and os.path.samefile(c.game, c.update):
         return 'update', 'The game and the update are the same file. Leave the update empty if you don\'t have it.'
     if not c.keys:
@@ -112,7 +123,7 @@ def command(c, linux=LINUX, cpus=None):
     if linux:
         cmd = [os.path.join(HERE, 'linux', 'install.sh')]
         cmd += [c.folder] if c.kind == 'folder' else [c.game] + ([c.update] if c.update else [])
-        cmd += ['--yes'] + (['--jobs=%d' % jobs] if jobs else []) + ([] if c.shortcut else ['--no-menu-entry'])
+        cmd += ['--yes'] + ([] if c.g.id == games.DEFAULT else ['--game=' + c.g.id]) + (['--jobs=%d' % jobs] if jobs else []) + ([] if c.shortcut else ['--no-menu-entry'])
         if shutil.which('pkexec'):
             env['TOMO_SUDO'] = 'pkexec'                    # the desktop's own password window: there is no terminal to ask in
         if c.kind != 'folder':
@@ -123,6 +134,7 @@ def command(c, linux=LINUX, cpus=None):
         py = os.path.join(os.path.dirname(py), 'python.exe')
     # --no-self-update: this copy's own changes stay
     cmd = [py, '-u', os.path.join(HERE, 'install.py'), '--no-gui', '--progress-json', '--no-self-update']
+    cmd += [] if c.g.id == games.DEFAULT else ['--game', c.g.id]
     cmd += ['--dump', c.folder] if c.kind == 'folder' else ['--base', c.game] + (['--update', c.update] if c.update else []) + ['--keys', c.keys]
     return cmd + (['--jobs', str(jobs)] if jobs else []) + ([] if c.shortcut else ['--no-shortcuts']), env
 
@@ -132,7 +144,7 @@ def folder_shortcut():
     if LINUX:
         try:
             subprocess.run([os.path.join(HERE, 'linux', 'shortcut.sh'), os.path.join(REPO, 'KoharuRecompiler.desktop'), 'KoharuRecompiler',
-                            'Build Tomodachi Life from your own game files', os.path.join(REPO, 'KoharuRecompiler.sh'),
+                            'Build your games for this PC from your own game files', os.path.join(REPO, 'KoharuRecompiler.sh'),
                             os.path.join(REPO, 'assets', 'builder', '256.png')], capture_output=True, timeout=10)
         except (OSError, subprocess.SubprocessError):      # a folder that cannot be written to: only the picture is missing
             pass
@@ -161,8 +173,9 @@ class Mods(threading.Thread):
             self.answer = {'note': '', 'error': 'The mod tools did not start. Press Build again, then try once more.', 'mods': None, 'residents': []}
 
 
-def play_command(linux=LINUX):
-    return [os.path.join(REPO, 'play.sh')] if linux else [sys.executable, os.path.join(HERE, 'run.py')]
+def play_command(linux=LINUX, g=None):
+    cmd = [os.path.join(REPO, 'play.sh')] if linux else [sys.executable, os.path.join(HERE, 'run.py')]
+    return cmd + ([] if (g or games.get()).id == games.DEFAULT else ['--game', g.id])
 
 
 def compiled(build=None):

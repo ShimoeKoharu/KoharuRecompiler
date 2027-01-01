@@ -24,14 +24,17 @@ import struct
 import sys
 import time
 
-APP_ID = 0x010051F0207B2000                 # Tomodachi Life: Living the Dream (base, 1.0.0)
-UPDATE_ID = 0x010051F0207B2800              # its update
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import games  # noqa: E402
+
+GAME = games.get()                          # KOHARU_GAME (install.py --game sets it), else Tomodachi Life
+APP_ID, UPDATE_ID = GAME.base_id, GAME.update_id
 # update version number -> game build (the base game alone is 1.0.0)
-BUILDS = {262144: '1.0.4'}
-BUILD_ORDER = ['1.0.4']                     # newest first
+BUILDS = {GAME.update_version: GAME.update}
+BUILD_ORDER = [GAME.update]                 # newest first
 GAME_EXT = ('.xci', '.nsp', '.nsz', '.xcz', '.nca')
-ROMFS_PROBE = ('Layout', 'Mii', 'Pack')     # folders every RomFS of the game has (a dump cut short lacks some)
-HUGE = 4 << 30                              # an .xci this big and called Tomodachi is a game even if its name has no id
+ROMFS_PROBE = GAME.romfs                    # folders every RomFS of the game has (a dump cut short lacks some)
+HUGE = 4 << 30                              # an .xci this big is a game even if its name has no id
 
 NEEDED_KEYS = ('header_key', 'key_area_key_application_', 'titlekek_')
 
@@ -294,7 +297,7 @@ def classify_game_file(path):
     verified = tid is not None
     if tid is None:
         # an .xci/.xcz keeps its ids encrypted; call it a candidate when the name or the size says it is this game
-        if low.endswith(('.xci', '.xcz')) and (re.search(r'tomodachi', low) or _size(path) > HUGE):
+        if low.endswith(('.xci', '.xcz')) and (GAME.short.split()[0].lower() in low or (GAME.id == games.DEFAULT and _size(path) > HUGE)):
             tid = APP_ID
         else:
             return None

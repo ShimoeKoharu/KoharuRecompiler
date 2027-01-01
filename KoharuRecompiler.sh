@@ -19,4 +19,5 @@ if ! python3 -c 'import tkinter' 2>/dev/null; then
     esac
     say "One small package is missing. Install it, then open the installer again:  $CMD"
 fi
+"$REPO/scripts/linux/install_desktop.sh" --moved >/dev/null 2>&1 || true      # the folder was moved: the game's menu entry follows
 exec python3 "$REPO/scripts/installer_gui.py"

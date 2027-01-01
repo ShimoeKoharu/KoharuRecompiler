@@ -5,6 +5,7 @@
 #
 #   scripts/linux/install_desktop.sh             install (again, after moving this folder)
 #   scripts/linux/install_desktop.sh --folder-only   only the one in this folder
+#   scripts/linux/install_desktop.sh --moved         put them right if this folder was moved or renamed, else do nothing
 #   scripts/linux/install_desktop.sh --remove    remove them (saves are kept)
 set -euo pipefail
 
@@ -16,6 +17,13 @@ FILE="Tomodachi Life.desktop"
 DESK="$(command -v xdg-user-dir >/dev/null && xdg-user-dir DESKTOP || echo "$HOME/Desktop")"
 { [ -d "$DESK" ] && [ "$(realpath "$DESK")" != "$(realpath "$HOME")" ]; } || DESK=""      # no desktop folder: none made
 
+if [ "${1:-}" = "--moved" ]; then
+    [ -f "$DATA/launch.sh" ] || exit 0
+    old="$(sed -n 's/^exec .*"\(\/.*\)\/play\.sh" .*/\1/p' "$DATA/launch.sh")"
+    { [ -n "$old" ] && [ "$old" != "$REPO" ] && [ ! -e "$old/play.sh" ]; } || exit 0      # (another copy that is still there keeps its entry)
+    echo "this folder was moved (it was $old): the menu entries are made again"
+    if [ -f "$ENTRY" ]; then exec "$0"; else exec "$0" --folder-only; fi
+fi
 if [ "${1:-}" = "--remove" ]; then
     rm -f "$ENTRY" "$DATA/launch.sh" "$DATA/update_app.sh" "${REPO:?}/${FILE:?}"
     [ -z "$DESK" ] || rm -f "${DESK:?}/${FILE:?}"
