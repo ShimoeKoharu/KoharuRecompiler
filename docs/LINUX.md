@@ -1,4 +1,7 @@
-# Tomodachi Life on Linux and Steam Deck
+# Linux and Steam Deck
+
+The steps below name Tomodachi Life; the other games are built the same way, by choosing them first in the builder (or with `--game miitopia`,
+`sm3dw` or `smrpg` in a terminal).
 
 A native Linux build: the game's code is translated to C and compiled on your PC from your own dump, as on Windows, and
 it draws with Vulkan. No Wine, no emulator.

@@ -712,7 +712,7 @@ def copy_if_changed(src, dst):
 def step_stage(cx):
     """The sources are laid out the way the tools expect them (one folder, ro_study\\, tools_audit\\, fighter_sdk\\),
     next to binaries\\: the tools address the dump by relative paths."""
-    n = changed = 0
+    n, changed = 0, []
     for src, dst, ext in STAGE_PLAN:
         for root, dirs, files in os.walk(os.path.join(REPO, src)):
             dirs[:] = [d for d in dirs if d != '__pycache__']
@@ -721,15 +721,18 @@ def step_stage(cx):
                     continue
                 rel = os.path.relpath(os.path.join(root, f), os.path.join(REPO, src))
                 n += 1
-                changed += copy_if_changed(os.path.join(root, f), os.path.join(cx.work, dst, rel))
+                if copy_if_changed(os.path.join(root, f), os.path.join(cx.work, dst, rel)):
+                    changed.append(src + '/' + rel.replace(os.sep, '/'))
     os.makedirs(os.path.join(cx.work, 'obj_host'), exist_ok=True)
-    say('  %d source files, %d copied into %s' % (n, changed, cx.work))
+    say('  %d source files, %d copied into %s' % (n, len(changed), cx.work))
     if changed and getattr(cx, 'state', {}).get('done', {}).get('stage'):     # (make_release.py stages with a bare context)
-        # sources changed since the last build (scripts/update.py, an edit): the incremental steps run again and redo only
-        # what is older than its sources (objects, the links). A changed lifter still needs --from lift.
-        for s in ('compile', 'link', 'prepare'):
+        # sources changed since the last build (an update, files put here by hand, an edit): the steps that read them run again and
+        # redo only what is older than its sources (objects, the links)
+        import update
+        again = STEPS[min(STEPS.index(update.first_step(changed) or 'compile'), STEPS.index('compile')):]
+        for s in again:
             cx.state['done'].pop(s, None)
-        say('  sources changed: compile, link and prepare run again (only what changed is rebuilt)')
+        say('  sources changed: %s run again (only what changed is rebuilt)' % ', '.join(again))
 
 
 def step_convert(cx):

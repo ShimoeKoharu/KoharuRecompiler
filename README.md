@@ -1,42 +1,46 @@
 <p align="center"><img src="assets/builder/128.png" width="128" alt="KoharuRecompiler"></p>
 <h1 align="center">KoharuRecompiler</h1>
-<p align="center"><i>Tomodachi Life: Living the Dream</i>, rebuilt from your own copy as a native PC game.</p>
+<p align="center">A Nintendo Switch game recompiler: your own games, rebuilt as native PC programs for Linux and Windows.</p>
 
 KoharuRecompiler takes the Nintendo Switch game file **you** provide, translates the game's code to C and compiles it for your PC. The result
 is a normal program, with no emulator underneath. It adds upscaling, frame generation, mouse and keyboard play, and mods.
 
+It builds the four games [listed below](#games), not every Switch game: each one needs some work of its own first.
+
 > [!IMPORTANT]
-> **No game files are included, and there is no help here with getting any.** You need your own copy of the game and the keys dumped from your
-> own Switch. This project is not affiliated with or endorsed by Nintendo.
+> **No game files are included, and there is no help here with getting any.** You need your own copy of each game and the keys dumped from
+> your own Switch. This project is not made by, affiliated with or endorsed by Nintendo.
 
 > [!WARNING]
 > **Early beta: so far this version has only been tested on one PC, running CachyOS (Linux).** See [what has been tested](#what-has-been-tested).
 > The Windows build has never run on real Windows. Reports of what works and what does not are very welcome.
 
-![The installer window](docs/images/installer.png)
+![The builder's list of games](docs/images/installer.png)
 
 ## Games
 
-| Game | State |
-|---|---|
-| **Tomodachi Life: Living the Dream** | Playable. The rest of this page is about it |
-| **Miitopia** | Plays from the start, with its own Mii maker, to the first world map; nobody has tried it further. The Mii maker needs the Mii parts of your console: setup takes them from a cartridge image (`.xci`) of any game or from a dump of your console's firmware, when it finds one |
-| **Super Mario 3D World + Bowser's Fury** | Plays: title, world map, the first level and saving in 3D World, and the start of Bowser's Fury, at 60 frames a second. Nobody has tried it further. Not fixed yet: now and then a stretched shape lies across the picture for two or three seconds |
-| **Super Mario RPG** | Plays: title, opening film, the first rooms of Bowser's Keep, the menus, battles and saving, at 60 frames a second, with sound. Nobody has tried it further |
+| Game | Version | State |
+|---|---|---|
+| **Tomodachi Life: Living the Dream** | 1.0.4, or 1.0.0 without the update | Playable |
+| **Miitopia** | 1.0.3 | Plays from the start, with a Mii maker made for this project, to the first world map. The Mii maker needs the Mii parts of your console: setup takes them from a cartridge image (`.xci`) of any game or from a dump of your console's firmware, when it finds one |
+| **Super Mario 3D World + Bowser's Fury** | 1.2.2 | Plays: title, world map, the first level and saving in 3D World, and the start of Bowser's Fury, at 60 frames a second. Not fixed yet: now and then a stretched shape lies across the picture for two or three seconds |
+| **Super Mario RPG** | 1.0.1 | Plays: title, opening film, the first rooms of Bowser's Keep, the menus, battles and saving, at 60 frames a second, with sound |
+
+**The three newer games were only tried with scripted key presses, as far as the table says. Nobody has played them through**, so expect problems later on.
 
 More can be added: [docs/NEW_GAME.md](docs/NEW_GAME.md).
 
 ## What has been tested
 
-Everything was tried on the same PC: CachyOS (KDE Plasma, Wayland), AMD Ryzen 5 9600X, Radeon RX 9070 XT with Mesa's RADV driver, game version 1.0.4.
+Everything was tried on the same PC: CachyOS (KDE Plasma, Wayland), AMD Ryzen 5 9600X, Radeon RX 9070 XT with Mesa's RADV driver.
 
 | | Status |
 |---|---|
-| **CachyOS** | Works: install, island, rooms, sound, saving, mods, FSR 1, 2 and 3, frame generation |
+| **CachyOS** | Works in all four games: building, playing as far as said above, FSR 1, 2 and 3, frame generation. Sound and saving were checked in all but Miitopia, mods in Tomodachi Life only |
 | **Other Linux distributions, Steam Deck** | Not tested with this version. The installer knows pacman, apt and dnf |
-| **Windows 10 / 11** | **Not tested.** The game was started and run under Wine on the CachyOS PC. The full installer has never run on Windows |
+| **Windows 10 / 11** | **Not tested.** This version's Windows programs were built but not started. An earlier beta ran Tomodachi Life under Wine on the CachyOS PC. The builder has never run on Windows |
 | **NVIDIA and Intel graphics cards** | Not tested with this version |
-| **FSR 4** | Works in the Windows program under Wine, on the card above |
+| **FSR 4** | Worked in an earlier beta's Windows program under Wine, with Tomodachi Life, on the card above |
 | **DLSS** | **Never run**: there was no NVIDIA card to try it on |
 | **Android** | Not tested with this version; the code is the original project's |
 
@@ -50,17 +54,25 @@ The [original project](#credits-and-licence) was tested by its author and player
 - **Upscaling:** AMD FSR 1, 2 and 3, and a temporal upscaler of this project's own. AMD FSR 4 and NVIDIA DLSS work with one extra file that you
   add yourself: [docs/UPSCALERS.md](docs/UPSCALERS.md).
 - **Frame generation** for monitors faster than 60 Hz, and sharpening.
-- **Mouse and keyboard** in the whole game, with on-screen prompts that show your keys.
+- **Keyboard or controller**, with on-screen prompts that show your keys or your buttons and change by themselves when you switch. Mouse control in
+  Tomodachi Life and in Miitopia's Mii maker.
 - **Mods:** a page to add, sort and switch them; mods made for emulators or a modded Switch work, and so do code plugins and shared Miis (`.ltd`).
-- **Fast-forward**, faster menus, save at any moment, save backup and import.
+- **Fast-forward.** In Tomodachi Life also faster menus, saving at any moment, save backup and import.
 
 ## What you need
 
-- **A 64-bit PC** with about 15 GB free for each game, and 8 GB of RAM or more (16 GB recommended).
+- **A 64-bit PC** with 10 to 20 GB free for each game, and 8 GB of RAM or more (16 GB recommended).
 - **Linux:** a graphics card with a Vulkan 1.3 driver. **Windows:** Windows 10 or 11, and a card with Vulkan 1.3 or OpenGL 4.5.
-- **Your game**, dumped from your own Switch:
-  - the base game (`.xci`, `.nsp` or `.nsz`; title ID `010051F0207B2000`);
-  - if you have it, the update 1.0.4 (`.nsp` or `.nsz`; `010051F0207B2800`). Without it you get version 1.0.0. Other updates are not supported.
+- **Your games**, dumped from your own Switch: the base game (`.xci`, `.nsp` or `.nsz`) and its update (`.nsp` or `.nsz`). Other updates than these are
+  not supported:
+
+  | Game | Base game's title ID | Update |
+  |---|---|---|
+  | Tomodachi Life: Living the Dream | `010051F0207B2000` | 1.0.4, `010051F0207B2800` (optional: without it you get 1.0.0) |
+  | Miitopia | `01003DA010E8A000` | 1.0.3, `01003DA010E8A800` (needed) |
+  | Super Mario 3D World + Bowser's Fury | `010028600EBDA000` | 1.2.2, `010028600EBDA800` (needed) |
+  | Super Mario RPG | `0100BC0018138000` | 1.0.1, `0100BC0018138800` (needed) |
+
 - **Your console's `prod.keys`.** They are used on your PC only, and never shown or sent anywhere.
 
 A folder you already unpacked, with `exefs` and `romfs` inside, works too and needs no keys.
@@ -74,7 +86,7 @@ cd KoharuRecompiler
 ```
 
 Choose a game and your files, press **Build the game**, then **Play**. Missing system packages are installed first, and your desktop asks for your password
-once for that. Compiling the game took about 15 minutes on the PC above; an older one can need an hour or two. You can stop and go on later.
+once for that. Compiling Tomodachi Life took about 15 minutes on the PC above; an older one can need an hour or two. You can stop and go on later.
 
 More, with Steam Deck, updates and troubleshooting: [docs/LINUX.md](docs/LINUX.md).
 
@@ -85,12 +97,12 @@ More, with Steam Deck, updates and troubleshooting: [docs/LINUX.md](docs/LINUX.m
    unpack it into a folder of its own. GitHub's "Source code" files are not enough: the Windows programs are only in that zip.
 3. Open **`KoharuRecompiler.cmd`**. Windows may warn that the program is unknown, because it is not signed.
 4. Choose a game and your files, and press **Build the game**. This can take an hour or more.
-5. Press **Play**, or use the **Tomodachi Life** shortcut.
+5. Press **Play**.
 
 The installer downloads only the tools it needs, such as the LLVM compiler, libopus and FFmpeg, each checked against a fixed SHA-256. Some of them come
 from the original project's download page.
 
-Leave Windows' page file on (automatic is best): the game reserves about 13 GB, though it uses far less. Without that room it can crash with
+Leave Windows' page file on (automatic is best): a game reserves about 13 GB, though it uses far less. Without that room it can crash with
 error `0x00000004`. To update, open **Updates** in the builder.
 
 ## Settings
@@ -104,17 +116,26 @@ star marks what changes at the next start.
 - **Frame generation** (off by default) adds made pictures between the game's 60 a second. Movement looks smoother, the picture comes about 17 ms
   later, and small text that moves fast can show specks. Vulkan only.
 - **Fast-forward:** hold **Tab**, or both stick buttons of a controller.
-- **Save now** saves at once and the game goes on.
+- **Save now** (Tomodachi Life) saves at once and the game goes on.
 
-Saves are in `~/.local/share/tomodachi-recomp/userdata` on Linux and `build\userdata` on Windows. **Playing 1.0.4 upgrades a 1.0.0 save, and 1.0.0
-cannot read it afterwards**, so back it up first if you may go back.
+Each game has its own folders. `<game>` is `miitopia`, `sm3dw` or `smrpg`:
 
-After a graphics driver update, or a change of resolution or widescreen, the game prepares its shaders once more at the start. A place you visit for the
+| | Linux | Windows |
+|---|---|---|
+| Saves, Tomodachi Life | `~/.local/share/tomodachi-recomp/userdata` | `build\userdata` |
+| Saves, the other games | `~/.local/share/koharu-recompiler/<game>/userdata` | `build-<game>\userdata` |
+| Build, Tomodachi Life | `build-linux` | `build` |
+| Build, the other games | `build-linux-<game>` | `build-<game>` |
+
+**Tomodachi Life 1.0.4 upgrades a 1.0.0 save, and 1.0.0 cannot read it afterwards**, so back it up first if you may go back.
+
+The first start, and the first one after some updates, prepares the game's shaders behind a progress bar (about 30 seconds in 3D World on the PC above). The
+same happens after a graphics driver update, or a change of resolution or widescreen. A place you visit for the
 first time can still stutter for a moment.
 
 ## Controls
 
-The game is played as on a docked Switch.
+The games are played as on a docked Switch. The words in brackets say what a button does in Tomodachi Life.
 
 | Switch | Controller | Keyboard |
 |---|---|---|
@@ -128,12 +149,12 @@ The game is played as on a docked Switch.
 | D-pad | D-pad | number pad 4 / 8 / 6 / 2 |
 | Stick pressed in, left / right | stick buttons | G / F |
 
-With the keyboard in use, the game's prompts show these keys in place of the Switch buttons.
+With the keyboard in use, every game's prompts show these keys in place of the Switch buttons; with a controller they show its buttons.
 
-Keys move the hand like a stick: a tap nudges it (half speed for the first 0.3 s, for small targets), a held key crosses
+**In Tomodachi Life** keys move the hand like a stick: a tap nudges it (half speed for the first 0.3 s, for small targets), a held key crosses
 the screen, and diagonals are no faster than straight moves.
 
-**Mouse** (off by default; PC Settings, **Mouse controls**): the hand follows the mouse. Left click = A, right click = B. On
+**Mouse in Tomodachi Life** (off by default; PC Settings, **Mouse controls**): the hand follows the mouse. Left click = A, right click = B. On
 the island, drag with the left button to move around (the ground stays under the cursor), click a place to bring it to the
 middle (the game names what is there), click the hand or that name to go in, hold the button on a Mii to grab them (then
 point where to carry them and click to put them down), turn the view by dragging with the middle
@@ -152,20 +173,21 @@ keys above by itself; one you changed is kept.
 ## Mods
 
 **KoharuRecompiler** has a **Mods** page: add a mod from a folder or a zip, switch it on or off, change the order, remove it. It
-says what each mod is, warns when two change the same file, and refuses what is not a mod for this game. Shared Miis
+says what each mod is, warns when two change the same file, and refuses what is not a mod for this game. For Tomodachi Life, shared Miis
 and creations (ShareMii's `.ltd` files) are put into your island's save with **Add to island**; close the game first, and have
 an island that was saved at least once.
 
-By hand: put each mod in its own folder in `build\mods` (`build-linux/mods` on Linux; made at the first start). Mods made for emulators or a modded Switch
+By hand: put each mod in its own folder in `mods` inside the game's build folder (for Tomodachi Life `build\mods`, or `build-linux/mods` on Linux; made at
+the first start). Mods made for emulators or a modded Switch
 (LayeredFS) work as they are: the game uses the first `romfs` folder inside each mod, for example
 `build\mods\MyMod\romfs\...` or `build\mods\MyMod\atmosphere\contents\010051F0207B2000\romfs\...`. When two mods change the
 same file, the one higher in the list wins (without a list, `mods.txt`, the one whose folder name comes first). `exefs` code patches cannot
 work here (the game's code is translated ahead of time), but a mod can bring a plugin that replaces any of the game's
 functions: see [docs/MODDING.md](docs/MODDING.md).
 
-## Local Play (Mii exchange)
+## Local Play (Tomodachi Life's Mii exchange)
 
-The game shares Miis through Local Play. Here Local Play runs over the network: in the Windows launcher's SETTINGS, **LOCAL PLAY
+Tomodachi Life shares Miis through Local Play. Here Local Play runs over the network: in the Windows launcher's SETTINGS, **LOCAL PLAY
 ONLINE** = *Same network* for PCs at home, or *Host* (your game shows a room code in its title and copies it) and *Join*
 (paste your friend's code) over the internet. It is off by default.
 
@@ -175,8 +197,10 @@ Found in this version:
 
 - FSR 4 and DLSS fall back to the temporal upscaler when they cannot start; the log says why.
 - Frame generation can show specks on small, fast-moving text.
+- With FSR 2 and FSR 3 the outline of a moving character is a little rougher than the scenery.
+- Super Mario 3D World: now and then a stretched shape lies across the picture for two or three seconds.
 
-Carried over from the original project, and not checked again here:
+Carried over from the original project (Tomodachi Life), and not checked again here:
 
 - Very large islands (30 or more residents) run slowly on some PCs.
 - On some PCs the soft shadows under Miis and glowing things flicker in a three-frame cycle.
@@ -186,11 +210,11 @@ Carried over from the original project, and not checked again here:
 
 ## Reporting a problem
 
-Open an [issue](https://github.com/ShimoeKoharu/KoharuRecompiler/issues) with your system, graphics card and driver, the game's version, what you did
+Open an [issue](https://github.com/ShimoeKoharu/KoharuRecompiler/issues) with the game and its version, your system, graphics card and driver, what you did
 and what happened. Attach the log:
 
-- **Linux:** `~/.local/share/tomodachi-recomp/last_run.log`, and `build-linux/logs` when the build failed.
-- **Windows:** the newest file in `build\logs`, and `tomodachi_play_crash.txt` from there if the game closed by itself.
+- **Linux:** `last_run.log`, in the folder above `userdata` (see [Settings](#settings)), and `logs` in the build folder when the build failed.
+- **Windows:** the newest file in `logs` in the build folder, and `tomodachi_play_crash.txt` from there if the game closed by itself.
 
 Logs can hold folder names of your PC, so look through them first. **Never attach game files or keys.** If something flickers, press **F12** while it happens:
 the game saves the next 8 pictures in `work/flicker` of the build folder. Those are pictures of the game; send them only if asked.
@@ -211,7 +235,7 @@ the game saves the next 8 pictures in `work/flicker` of the build folder. Those 
 its contributors, starting from its version 1.0.3. The recompiler and nearly all of the runtime are their work, which is itself built on
 [ssbu-recomp](https://github.com/Denkishi/ssbu-recomp). Please do not report problems of this version to them.
 
-Changed here since December 2026: the installer window, the mods page, the temporal upscaler, FSR 1 to 4, DLSS, frame generation, keyboard prompts,
+Changed here since December 2026: Miitopia, Super Mario 3D World and Super Mario RPG, the builder window with its updates, the mods page, the temporal upscaler, FSR 1 to 4, DLSS, frame generation, keyboard prompts,
 mouse control in every menu, graphics fixes, and a Windows build made on Linux. Much of it was written with the help of Claude, an AI model.
 
 **Licence: [GPL-3.0](LICENSE)**, as the original. You may use, change and share it under the same terms.
@@ -221,4 +245,4 @@ stb (MIT / public domain), libopus (BSD), FFmpeg (LGPL, downloaded by the instal
 there). The launcher's Mii import (`launcher/mii_ltd.h`) is a port of [ShareMii](https://github.com/Star-F0rce/ShareMii) by Star-F0rce (GPL-3.0). What is known
 of the formats of shared Miis and creations comes from ShareMii, LTDLauncher and TL-UGC-Editor.
 
-*Tomodachi Life* and *Nintendo Switch* are trademarks of Nintendo. AMD, FSR, NVIDIA and DLSS are trademarks of their owners.
+*Tomodachi Life*, *Miitopia*, *Super Mario* and *Nintendo Switch* are trademarks of Nintendo. AMD, FSR, NVIDIA and DLSS are trademarks of their owners.

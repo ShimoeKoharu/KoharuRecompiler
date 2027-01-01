@@ -4,6 +4,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, 'scripts'))
@@ -40,6 +41,40 @@ class OtherDump(unittest.TestCase):
     def test_missing_conversion_starts_again(self):
         os.remove(os.path.join(self.bin, 'main'))
         self.assertEqual(self.run_with(b'old'), ['deps', 'stage'])
+
+
+class NewSources(unittest.TestCase):
+    """Files of a newer version put over an older copy by hand (git pull, an unpacked zip): the steps that read them run again."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo, self.cx = os.path.join(tmp.name, 'repo'), types.SimpleNamespace(state={}, work=os.path.join(tmp.name, 'work'))
+        for f in ('runtime/tomo.c', 'tools/lifter/recomp.py', 'tools/lifter/build.py', 'tools/lifter/sdklift_roots.txt'):
+            self.write(f, 'old')
+        self.stage()
+
+    def write(self, rel, text):
+        path = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as f:
+            f.write(text)
+
+    def stage(self):
+        with mock.patch.object(setup, 'REPO', self.repo), mock.patch.object(setup, 'say', lambda *a: None):
+            setup.step_stage(self.cx)
+
+    def left(self, *changed):
+        self.cx.state['done'] = {s: {'secs': 1} for s in setup.STEPS}
+        for f in changed:
+            self.write(f, 'new')
+        self.stage()
+        return [s for s in setup.STEPS if s in self.cx.state['done']]
+
+    def test_steps(self):
+        self.assertEqual(self.left(), setup.STEPS)
+        self.assertEqual(self.left('runtime/tomo.c'), ['deps', 'stage', 'convert', 'tables', 'lift', 'sdk'])
+        self.assertEqual(self.left('tools/lifter/sdklift_roots.txt'), ['deps', 'stage', 'convert', 'tables', 'lift'])
+        self.assertEqual(self.left('tools/lifter/recomp.py', 'tools/lifter/build.py'), ['deps', 'stage', 'convert'])
 
 
 if __name__ == '__main__':
