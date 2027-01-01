@@ -8,7 +8,9 @@
  * Things that move by themselves (residents) have no vectors: what does not fit the new frame's neighbourhood is dropped from the history.
  * upscaler = fsr2, fsr3, fsr4, dlss: the same, but the picture is made by AMD's or NVIDIA's code (upscalers.h), which gets this frame's colours,
  * distances and the motion the camera causes. One that cannot start is replaced by the program's own.
- * A frame without a composite (screens that are all menu): the next frame is drawn in the full size from its start. */
+ * A frame without a composite (screens that are all menu): the next frame is drawn in the full size from its start.
+ * Other games (Super Mario 3D World, Miitopia): the camera is found in their own buffers (k_cam), and the world ends where its picture is first
+ * read by a pass without a distance image, or copied (the glow, the tone map; TOMO_DRAWLOG shows a game's passes, docs/NEW_GAME.md). */
 #if TU_PART == 1
 #define TU_HIST 2
 static struct {
@@ -16,7 +18,7 @@ static struct {
     struct { Tex *t; VTex *lo, *hi; } sw[16]; int nsw;
     struct { VTex *vt; int fmt, used; long long frame; } pool[24]; int npool;
     int have_cam, have_prev; float vp[16], prev[16]; unsigned n; float jx, jy;
-    Tex *depth; LONG64 frames, skipped, cuts; float znear, zfar, fovy;
+    Tex *depth, *world; int layout; LONG64 frames, skipped, cuts; float znear, zfar, fovy;
 } TU;
 static int tu_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("SSBU_VK_TEMPORAL"); on = e ? (atoi(e) == 1 ? UP_TEMPORAL : atoi(e)) : gfx_upscaler(); if (on < UP_TEMPORAL || on >= UP_N) on = 0; } return on; }      /* 0 or UP_* */
 int nvn_vk_temporal_on(void) { return tu_on(); }       /* menu.cpp: in use since the start */
@@ -85,40 +87,64 @@ static void tu_frame_end(void) {                       /* at the present */
     while (TU.nsw) tu_back(TU.nsw - 1);
     if (TU.composites) TU.frames++; else { TU.skipped++; TU.have_prev = 0; }
     TU.native = !TU.composites; TU.done = TU.native && TU.os > 0;
-    TU.composites = 0; TU.have_cam = 0; TU.depth = NULL;
+    TU.composites = 0; TU.have_cam = 0; TU.depth = TU.world = NULL;
     const float r = TU.os > 0 ? TU.os / rs_scale() : 1; unsigned len = (unsigned)(8 * r * r + 0.5f); if (len < 8) len = 8;
     TU.n = (TU.n + 1) % len;
     TU.jx = tu_halton(TU.n + 1, 2) - 0.5f; TU.jy = tu_halton(TU.n + 1, 3) - 0.5f;
 }
 static void tu_resolve(VTex *lo, VTex *dlo, VTex *hi);
+/* Where a game's shaders have the camera: the size of a vertex stage's parameter buffer, the view (3 rows of 4) and the view-projection (4 rows). */
+static const struct { int size, view, vp; } k_cam[] = {{2496, 0, 48}, {576, 0, 96}, {1024, 144, 0}};      /* Tomodachi Life; Super Mario 3D World; Miitopia */
+static int tu_camera(const Range *r) {
+    for (int k = 0; k < (int)(sizeof k_cam / sizeof k_cam[0]); k++) {
+        float v[12], m[16];
+        if (!r->addr || (int64_t)r->size != k_cam[k].size) continue;
+        memcpy(v, (const uint8_t *)P(r->addr) + k_cam[k].view, sizeof v); memcpy(m, (const uint8_t *)P(r->addr) + k_cam[k].vp, sizeof m);
+        /* a perspective camera: w is the distance along the view's third row, x and y are its first two rows, stretched */
+        float e = 0, sx = sqrtf(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]), sy = sqrtf(m[4] * m[4] + m[5] * m[5] + m[6] * m[6]), len = v[8] * v[8] + v[9] * v[9] + v[10] * v[10];
+        for (int i = 0; i < 3; i++) e += fabsf(m[12 + i] + v[8 + i]);
+        if (!(e < 1e-3f) || !(fabsf(len - 1) < 1e-2f) || !(fabsf(m[15] + v[11]) <= 1e-3f * (1 + fabsf(m[15]))) || !(sx > .05f) || !(sy > .05f)) continue;
+        /* z = a * (view z) + b */
+        float a = -(m[8] * m[12] + m[9] * m[13] + m[10] * m[14]), b = m[11] - a * v[11];
+        if (!(a < 0) || !(b < 0) || fabsf(a + 1) < 1e-7f) continue;
+        memcpy(TU.vp, m, sizeof TU.vp);
+        TU.znear = b / (a - 1); TU.zfar = b / (a + 1); TU.fovy = 2 * atanf(1 / sy);
+        return k + 1;
+    }
+    return 0;
+}
+/* The world is complete: the picture in the window's size, and c's image from here on. */
+static void tu_finish(Tex *c) {
+    TU.composites = 1;
+    if (TU.native || !TU.depth) return;
+    VTex *lo = vt_get(c), *dlo = vt_get(TU.depth), *hi = tu_swap(c, 0);
+    tu_resolve(lo, dlo, hi);
+    TU.done = 1;
+    memcpy(TU.prev, TU.vp, sizeof TU.prev); TU.have_prev = 1;
+}
+static void tu_copy(Tex *s, Tex *d) { if (TU.layout > 1 && TU.have_cam && !TU.composites && s == TU.world && tu_class(d)) { tu_finish(s); if (!TU.native) tu_swap(d, 0); if (TU.jit) { TU.jit = 0; R.dyn_dirty = 1; } } }
+static int tu_reads(const VStage *fs, const Tex *w) {      /* the draw's pixel program reads w */
+    for (int i = 0; fs && i < fs->nsmp; i++) { Tex *t = NULL; View v; SamplerParams sp; int u = fs->smp[i].unit; if (u < 32 && R.nvn_tex[1][u] && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][u], &t, &v, &sp) & 1) && t == w) return 1; }
+    return 0;
+}
 /* before each draw: is it the composite (then the picture is made), or is it part of the world (then it is shifted)? */
-static void tu_draw(int count, int indexed) {
-    Tex *c = R.ncol ? R.col[0].tex : NULL, *d = R.depth.tex; int jit = 0;
+static void tu_draw(int count, const VStage *fs) {
+    Tex *c = R.ncol ? R.col[0].tex : NULL, *d = R.depth.tex; int jit = 0, k;
     if (!TU.os) tu_out();
     if (!TU.composites && tu_class(d) && !(d->b.format == 0)) {
         if (R.ds & 3) {
-            if (!TU.have_cam) for (int u = 0; u < 3 && !TU.have_cam; u++) {
-                const Range *r = &R.ubo[0][u]; float f[44];
-                if (!r->addr || r->size != 2496) continue;
-                memcpy(f, P(r->addr), sizeof f);
-                if (f[42] == -1.0f && f[43] == 0.0f && f[28] != 0) { memcpy(TU.vp, f + 12, sizeof TU.vp); TU.have_cam = 1; TU.depth = d;
-                    TU.znear = f[39] / (f[38] - 1); TU.zfar = f[39] / (f[38] + 1); TU.fovy = 2 * atanf(1 / f[33]); }
-            }
+            if (!TU.have_cam) for (int u = 0; u < 3 && !TU.have_cam; u++) if ((k = tu_camera(&R.ubo[0][u]))) { TU.layout = k; TU.have_cam = 1; TU.depth = d; }
             jit = !TU.native && TU.have_cam && d == TU.depth && count > 4;
-        } else if (TU.have_cam && c && count <= 4 && R.ncol == 1 && c->b.format == 0x3f && tu_class(c)) {
+            if (TU.layout > 1 && TU.have_cam && d == TU.depth && c && c->b.format == 0x3f && tu_class(c)) TU.world = c;
+        } else if (TU.layout == 1 && TU.have_cam && c && count <= 4 && R.ncol == 1 && c->b.format == 0x3f && tu_class(c)) {
             Tex *t0 = NULL, *t1 = NULL; View v; SamplerParams sp;
             if (R.nvn_tex[1][0] && R.nvn_tex[1][1] && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][0], &t0, &v, &sp) & 1) && t0 == c &&
                 (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][1], &t1, &v, &sp) & 1) && t1 && t1->b.width == 480 && t1->b.height == 272 && t1->b.format == 0x3f) {
-                TU.composites = 1;
-                if (!TU.native && TU.depth) {
-                    VTex *lo = vt_get(c), *dlo = vt_get(TU.depth), *hi = tu_swap(c, 0);
-                    tu_resolve(lo, dlo, hi);
-                    TU.done = 1;
-                    memcpy(TU.prev, TU.vp, sizeof TU.prev); TU.have_prev = 1;
-                }
+                tu_finish(c);
             }
         }
     }
+    if (!TU.composites && TU.layout > 1 && TU.have_cam && TU.world && !d && c && c != TU.world && tu_reads(fs, TU.world)) tu_finish(TU.world);
     if (jit != TU.jit) { TU.jit = jit; R.dyn_dirty = 1; }
 }
 #else

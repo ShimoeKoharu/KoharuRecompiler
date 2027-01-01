@@ -21,7 +21,7 @@ is a normal program, with no emulator underneath. It adds upscaling, frame gener
 |---|---|
 | **Tomodachi Life: Living the Dream** | Playable. The rest of this page is about it |
 | **Miitopia** | Plays from the start, with its own Mii maker, to the first world map; nobody has tried it further. The Mii maker needs the Mii parts of your console: setup takes them from a cartridge image (`.xci`) of any game or from a dump of your console's firmware, when it finds one |
-| **Super Mario 3D World + Bowser's Fury** | Plays: title, world map, the first level and saving in 3D World, and the start of Bowser's Fury, at 60 frames a second. Nobody has tried it further. Seen twice and not explained: a stretched shape across the picture for half a second in Bowser's Fury |
+| **Super Mario 3D World + Bowser's Fury** | Plays: title, world map, the first level and saving in 3D World, and the start of Bowser's Fury, at 60 frames a second. Nobody has tried it further. Not fixed yet: now and then a stretched shape lies across the picture for two or three seconds |
 | **Super Mario RPG** | Can be built. Stops right after the start |
 
 More can be added: [docs/NEW_GAME.md](docs/NEW_GAME.md).

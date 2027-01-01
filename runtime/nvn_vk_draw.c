@@ -2014,6 +2014,36 @@ static void fl_pass(int w, int h, int fmt, int win, int ncol, int depth);      /
 static int g_vk_test;                              /* session 13, TEST ONLY: SSBU_VK_TEST (see the dynamic state) */
 #define TU_PART 1
 #include "nvn_vk_temporal.c"
+/* TEST: TOMO_DRAWLOG=<frame>: how a game builds its picture, for a new game's upscaling (docs/NEW_GAME.md). One line for every run of draws
+ * with the same targets and depth use: the targets, the draws, the textures the last one reads; and where a projection matrix is in the vertex
+ * stage's parameter buffers (row: as rows, col: as columns; its offset in bytes). */
+static int drawlog_on(void) { static int f = -2; if (f == -2) f = getenv("TOMO_DRAWLOG") ? atoi(getenv("TOMO_DRAWLOG")) : -1; return f > 0 && nvn_front_frame_next() == f; }
+static int is_projection(const float *m, int *cols) {      /* 1: perspective, 2: with the far plane at infinity or reversed; by rows or by columns */
+    for (int c = 0; c < 2; c++) {
+#define M_(i, k) m[c ? (k) * 4 + (i) : (i) * 4 + (k)]
+        if ((M_(3, 2) == -1.0f || M_(3, 2) == 1.0f) && M_(3, 3) == 0 && M_(3, 0) == 0 && M_(3, 1) == 0 && M_(0, 0) > .05f && M_(0, 0) < 50 && fabsf(M_(1, 1)) > .05f && fabsf(M_(1, 1)) < 50 && M_(0, 1) == 0 && M_(1, 0) == 0 &&
+            M_(0, 3) == 0 && M_(1, 3) == 0 && M_(2, 0) == 0 && M_(2, 1) == 0 && M_(2, 3) != 0) { *cols = c; return 1; }
+#undef M_
+    }
+    return 0;
+}
+static void drawlog(int count) {
+    static struct { const void *c, *d; int ds, n, verts, full; } L;
+    Tex *c = R.ncol ? R.col[0].tex : NULL, *d = R.depth.tex;
+    const int ds = (int)(R.ds & 3), full = count <= 4;
+    if (c != L.c || d != L.d || ds != L.ds || full != L.full) {
+        if (L.n) printf("drawlog:     %d draws, %d vertices\n", L.n, L.verts);
+        L.c = c; L.d = d; L.ds = ds; L.full = full; L.n = L.verts = 0;
+        printf("drawlog: %d targets, %p %dx%d format 0x%x | depth %p %dx%d format 0x%x, test/write %d | viewport %g %g %g %g%s\n", R.ncol, (void *)c, c ? c->b.width : 0, c ? c->b.height : 0, c ? c->b.format : 0,
+               (void *)d, d ? d->b.width : 0, d ? d->b.height : 0, d ? d->b.format : 0, ds, R.viewport[0], R.viewport[1], R.viewport[2], R.viewport[3], full ? " FULL-SCREEN?" : "");
+        for (int i = 1; i < R.ncol; i++) if (R.col[i].tex) printf("drawlog:     target %d: %p %dx%d format 0x%x\n", i, (void *)R.col[i].tex, R.col[i].tex->b.width, R.col[i].tex->b.height, R.col[i].tex->b.format);
+        for (int st = 1; st < 2; st++) for (int u = 0; u < 32; u++) { Tex *t = NULL; View v; SamplerParams sp; if (R.nvn_tex[st][u] && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[st][u], &t, &v, &sp) & 1) && t && t->b.width >= 64 && (t->rt_tick || t->b.width == 1920)) printf("drawlog:     reads %d: %p %dx%d format 0x%x\n", u, (void *)t, t->b.width, t->b.height, t->b.format); }
+        for (int u = 0; u < 15; u++) { const Range *r = &R.ubo[0][u]; if (!r->addr || r->size < 64) continue;
+            const float *f = (const float *)P(r->addr);
+            for (uint64_t o = 0; o + 64 <= r->size && o < 8192; o += 16) { int cols; if (!is_projection(f + o / 4, &cols)) continue; const float *m = f + o / 4; printf("drawlog:     buffer %d (%llu bytes) +%llu: projection by %s: %g %g, %g %g, %g\n", u, (unsigned long long)r->size, (unsigned long long)o, cols ? "columns" : "rows", m[0], m[5], m[10], cols ? m[14] : m[11], cols ? m[11] : m[14]); } }
+    }
+    L.n++; L.verts += count;
+}
 #undef TU_PART
 static int pass_begin(void) {
     VkRenderingAttachmentInfo ca[8], da;
@@ -3446,7 +3476,7 @@ static void flk_log_draw(void) {
     }
     printf("%c", 10);
 }
-static int g_tu_count, g_tu_indexed;                /* the draw's vertices, for tu_draw */
+static int g_tu_count;                /* the draw's vertices, for tu_draw */
 /* The index range of the draw being prepared (size 0: none) and where the GPU reads it. It was asked for before draw_prepare,
  * whose texture uploads may wrap the ring: a range kept from earlier (ring_put) was then written over by those texels, and the
  * draw was missing or drawn wrong for one frame (Tomodachi Life makes the ground's nine textures anew every few frames: the
@@ -3515,7 +3545,8 @@ static int draw_prepare(unsigned prim) {
     }
     if (D.has_ckpt) { g_dvs = vs; g_dfs = fs; }    /* PR #32: for the device loss report's draw markers */
 
-    if (tu_on()) tu_draw(g_tu_count, g_tu_indexed);
+    if (drawlog_on()) drawlog(g_tu_count);
+    if (tu_on()) tu_draw(g_tu_count, fs);
     /* 1. textures (may upload, change layouts, end the pass) */
     g_ndtex = 0;
     bx_scan(0, vs); if (fs) bx_scan(1, fs);
@@ -4368,7 +4399,7 @@ static void exec(const Cmd *m, int depth) {
         break;
     }
     case OP_DRAW_ARRAYS:
-        g_tu_count = (int)a[2]; g_tu_indexed = 0; g_ib_rq.size = 0;
+        g_tu_count = (int)a[2]; g_ib_rq.size = 0;
         { LONG64 t0 = tk(); int ok = draw_prepare((unsigned)a[0]); g_tm[8] += tk() - t0; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 0, NULL); } if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
         if (D.has_ckpt) ckpt_mark(0, (unsigned)a[0], (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], 0, 0);
         vkCmdDraw(R.cmd, (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], (uint32_t)a[3]);
@@ -4380,7 +4411,7 @@ static void exec(const Cmd *m, int depth) {
         if (count <= 0 || !a[3]) { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), 0, m, 0, NULL); R.frame_skipped++; nvn_front_count(1, 1); break; }
         if (t == 0 && !D.has_iu8) { nvn_vk_missing("8-bit indices on a GPU without VK_EXT_index_type_uint8"); break; }
         g_ib_rq.addr = a[3]; g_ib_rq.size = (uint64_t)count << t; g_ib_rq.align = (uint64_t)1 << t;      /* (draw_prepare asks for it: see there) */
-        g_tu_count = count; g_tu_indexed = 1;
+        g_tu_count = count;
         { LONG64 t0 = tk(); int ok = draw_prepare((unsigned)a[0]); g_tm[8] += tk() - t0; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 1, &g_ib); } if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
         vkCmdBindIndexBuffer(R.cmd, g_ib.buf, g_ib.off, t == 0 ? VK_INDEX_TYPE_UINT8_EXT : t == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
         if (D.has_ckpt) ckpt_mark(1, (unsigned)a[0], (uint32_t)count, (uint32_t)a[6], 0, (int32_t)a[4], t);
@@ -4411,6 +4442,8 @@ static void exec(const Cmd *m, int depth) {
             if (uil > 0 && UIL_NOW(uil)) printf("nvn_vk_ui: copy %dx%d format 0x%x [%d %d %d %d] -> %dx%d format 0x%x%s [%d %d %d %d] flags %x\n", s->b.width, s->b.height, s->b.format, sr[0], sr[1], sr[3], sr[4],
                                                  d->b.width, d->b.height, d->b.format, wintex_is(d) ? " WINDOW" : "", dr[0], dr[1], dr[3], dr[4], (unsigned)a[6]);
         }
+        if (drawlog_on()) printf("drawlog: copy %p %dx%d format 0x%x to %p %dx%d format 0x%x\n", (void *)s, sr[3], sr[4], s->b.format, (void *)d, dr[3], dr[4], d->b.format);
+        if (tu_on()) tu_copy(s, d);
         if (a[6] & 4) { dr[0] += dr[3]; dr[3] = -dr[3]; }
         if (a[6] & 8) { dr[1] += dr[4]; dr[4] = -dr[4]; }
         blit_tex(s, &sv, sr, d, &dv, dr, (int)(a[6] & 1));

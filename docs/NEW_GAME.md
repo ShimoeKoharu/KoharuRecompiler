@@ -48,10 +48,21 @@ These go after `--env` (one each), and work with every game:
 | `SSBU_VK_UILOG=<frame>` | every pass, draw and copy of that frame, with its textures; small 3D colour tables are written out after each pass into them |
 | `SSBU_POOLLOG=<texture id>` | (hexadecimal) who registers, replaces and ends that entry of the texture pool |
 
+## 5. Upscaling
+
+FSR 1, sharpening and frame generation work on the finished picture, in any game. Temporal, FSR 2, 3, 4 and DLSS need the camera:
+
+1. `TOMO_DRAWLOG=<frame>` prints one frame's passes: targets, distance images, the textures the full-screen passes read, copies, and where a projection
+   matrix is in the vertex stage's parameter buffers.
+2. Find the buffer with the view and the view-projection matrix, and add its size and the two offsets to `k_cam` in
+   [`runtime/nvn_vk_temporal.c`](../runtime/nvn_vk_temporal.c). The matrices are checked at every use: a buffer that only has the same size is left alone.
+3. The world ends at the first pass without a distance image that reads the world's picture, or at a copy of it. That fits both games added so far.
+4. Try it: `SSBU_VK_TEMPORAL=1` (2 the same, 3 FSR 2, 4 FSR 3) with `SSBU_VK_SCALE=0.5`. At the end the log says how many pictures were made from several frames.
+
 ## How far the others are
 
 | Game | State |
 |---|---|
 | Miitopia | 60 frames a second from the start through the Mii maker and the intro to the first world map. The console's Mii editor is replaced by our own (`runtime/miimaker.c`, heads drawn by `runtime/miirender.c`), which needs the Mii parts of the system (title `0100000000000802`); `scripts/system_parts.py` takes them from your own files. |
-| Super Mario 3D World + Bowser's Fury | 60 frames a second: title, world map, level 1-1 (running, jumping, losing a life) and saving; the start of Bowser's Fury. What it needed: a thread's stack in its `ThreadType` (`runtime/os_threads.c`; without it loading a level stopped), a race of the game's own between its background jobs closed (`runtime/gamefix.c`: some starts stayed black), textures used through a byte copy of their object kept (`tex_retire`), and the slices of a 3D texture drawn as separate targets. Open: in two of some twenty runs of Bowser's Fury a stretched shape lay across the picture for about half a second. It is not vertices past the end of a buffer, a mesh rewritten after the submission, or an empty shader cache: each was tried. |
+| Super Mario 3D World + Bowser's Fury | 60 frames a second: title, world map, level 1-1 (running, jumping, losing a life) and saving; the start of Bowser's Fury. What it needed: a thread's stack in its `ThreadType` (`runtime/os_threads.c`; without it loading a level stopped), a race of the game's own between its background jobs closed (`runtime/gamefix.c`: some starts stayed black), textures used through a byte copy of their object kept (`tex_retire`), and the slices of a 3D texture drawn as separate targets. Open: in about one of twenty runs a stretched shape (in level 1-1 a hill, or a piece of wall) lies across the picture for two to three seconds, then goes by itself. In a bad frame every draw's command, mesh, indices, matrices and state are the same as in a good run, and the bytes bound on the graphics card are the game's, byte for byte; no shader is compiled meanwhile. So it is not vertices past the end of a buffer, a mesh rewritten after the submission, a stale copy or a shader cache. |
 | Super Mario RPG | Unity (IL2CPP). Starts its own code and stops before the first picture, at the setup of its RAM disk (`nn::fs::MountRamDisk`, `fseek`, `ftell`); about 340 functions are missing in all, and its films need a player of their own (`subsdk0`). |
