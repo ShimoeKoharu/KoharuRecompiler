@@ -69,7 +69,7 @@ GAMES = [
          EARLY, 'Early: it can be built, but stops right after the start.', '1.0.1', 65536, 20),
     Game('sm3dw', 'Super Mario 3D World + Bowser\'s Fury', 'Super Mario 3D World', 0x010028600EBDA000,
          {0x9c4a90: '1.2.2'}, {0x582540}, ('ObjectData', 'StageData', 'SystemData'),
-         STARTS, 'Shows its title and mode choice, then stops when a level loads. Not playable yet.', '1.2.2', 262144, 10),
+         STARTS, 'Plays: the first level of 3D World and the start of Bowser\'s Fury. Not tried further.', '1.2.2', 262144, 10),
 ]
 BY_ID = {g.id: g for g in GAMES}
 

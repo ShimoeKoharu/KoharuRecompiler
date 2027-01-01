@@ -752,14 +752,29 @@ static void garbage_collect(void) {
 }
 static void alias_handoff_vk(Tex *t);
 static void rt_note_cpu_read_vk(Tex *t, int level);
-#define UIL_NOW(u) (g_battle_frames ? g_battle_frames == (u) : nvn_front_frame_next() == (u))      /* the frame SSBU_VK_UILOG names: of a fight, else of the run */
+#define UIL_NOW(u) (nvn_front_frame_next() == (u))      /* the frame of the run SSBU_VK_UILOG names */
 Tex *g_probe_tex[64]; int g_probe_n;                 /* TEST (SSBU_VK_UILOG): colour targets of the logged frame, read back at its present */
 static size_t read_region(Tex *t, const View *vp, const int *r, void *out, int64_t row_stride, int64_t image_stride);
 static void probe_pass(void) {                       /* TEST (SSBU_VK_UILOG): after each pass of the logged frame, the centre texels of its colour target 0 */
     static int uil = -2, busy, np;
     if (uil == -2) uil = getenv("SSBU_VK_UILOG") ? atoi(getenv("SSBU_VK_UILOG")) : -1;
-    if (uil <= 0 || !UIL_NOW(uil) || busy) return;
-    Tex *pt = R.ncol ? R.col[0].tex : NULL;
+    if (uil <= 0 || busy) return;
+    Tex *pt = NULL;
+    for (int q = 0; q < R.ncol; q++) if (R.col[q].tex && R.col[q].tex->b.target == 2) { pt = R.col[q].tex; printf("nvn_vk_pp: frame %lld: colour target %d of %d is a 3D texture %dx%dx%d, layer %d, dead %d\n", nvn_front_frame_next(), q, R.ncol, pt->b.width, pt->b.height, pt->b.depth, (R.col[q].view.set & 0x82) == 0x82 ? R.col[q].view.lay0 : -1, (int)pt->dead); }
+    if (pt && !pt->dead && pt->b.target == 2 && pt->vk && pt->b.width * pt->b.height * pt->b.depth <= 512 && ((VTex *)pt->vk)->bpb == 4) {      /* a small colour table (3D): all of it after every pass into it, in any frame */
+        uint32_t px[512];
+        int rr[6] = {0, 0, 0, pt->b.width, pt->b.height, pt->b.depth};
+        busy = 1;
+        memset(px, 0xee, sizeof px);
+        read_region(pt, NULL, rr, px, 0, 0);
+        printf("nvn_vk_pp: frame %lld: table %dx%dx%d format 0x%x, :", nvn_front_frame_next(), pt->b.width, pt->b.height, pt->b.depth, pt->b.format);
+        for (int q = 0; q < pt->b.width * pt->b.height * pt->b.depth; q++) printf(" %08x", px[q]);
+        printf("\n");
+        cmd_begin();
+        busy = 0;
+    }
+    if (!UIL_NOW(uil)) return;
+    pt = R.ncol ? R.col[0].tex : NULL;
     VTex *pv = pt && !pt->dead ? pt->vk : NULL;
     if (!pv || pv->decode || pv->expand || pv->samples > 1 || pv->bpb > 8 || pt->b.width < 3 || pt->b.height < 3) { printf("nvn_vk_pp: pass %d: (not read)\n", np++); return; }
     busy = 1;
@@ -1897,6 +1912,10 @@ static VkImageView target_view(const TargetRef *r, VTex *vt) {
     eview_of(r->tex, vt, &r->view, &e);
     memset(e.swz, 0, 4); e.nlvl = 1; e.nlay = 1; e.format = r->tex->b.format; e.target = 1; e.dsmode = 0;
     if ((r->view.set & 0x84) == 0x84 && r->view.format) e.format = r->view.format;
+    if (vt->is3d) {                                /* a 3D texture has one layer, and the view's "layer" is the slice (eview_of made it 0) */
+        int z = (r->view.set & 0x82) == 0x82 ? r->view.lay0 : 0;
+        e.lay0 = z >= 0 && z < lvl_(vt->d, e.lvl0) ? z : 0;      /* Bowser's Fury draws its 8x8x8 colour table as 8 targets at once: all went to slice 0, the picture was blue and black */
+    }
     return vt_view(vt, &e, -1, 1);
 }
 /* A block-compressed texture drawn through an uncompressed view of the block's size (BC3 as RGBA32UI: the game compresses
@@ -3943,7 +3962,7 @@ static void vk_copy_back(Tex *t, int level) {
         if (read_region(t, &v, r, buf, 0, 0) && nvn_front_tex_land(t, level, layer, buf)) g_copybacks++;
     }
     free(buf);
-    {   static int nlog; if (nlog++ < 5) printf("nvn_vk: what the GPU wrote into texture %dx%d format 0x%x level %d (memory the CPU reads) goes back to guest memory\n", t->b.width, t->b.height, t->b.format, level); }
+    {   static int nlog; if (nlog++ < 5) printf("nvn_vk: what the GPU wrote into texture %dx%d format 0x%x level %d (memory the CPU reads%s) goes back to guest memory\n", t->b.width, t->b.height, t->b.format, level, wintex_is(t) ? ", a picture of the window" : ""); }
 }
 static void rt_copy_back_vk(void) {
     for (int i = 0; i < g_cpurt_n; i++) if (!g_cpurt[i].t->dead && !g_cpurt[i].t->game_inval) vk_copy_back(g_cpurt[i].t, g_cpurt[i].level);
@@ -4022,6 +4041,7 @@ int nvn_vk_invalidate_tex(Tex *t) {                /* nvn_gl.c job_invalidate: t
 static void rt_note_cpu_read_vk(Tex *t, int level) {     /* a colour target of this batch in memory the CPU reads: back at the batch's end */
     if (t->game_inval) { pk_note(t); return; }
     if (!t->cpu_read || !nvn_front_rt_cpu_format(t->b.format)) return;
+    if (wintex_is(t)) return;                      /* the screen's pictures: shown, never read by the CPU (Super Mario 3D World keeps them in CPU-cached memory: 20 ms a frame) */
     for (int i = 0; i < g_cpurt_n; i++) if (g_cpurt[i].t == t && g_cpurt[i].level == level) return;
     if (g_cpurt_n == 32) rt_copy_back_vk();
     g_cpurt[g_cpurt_n].t = t; g_cpurt[g_cpurt_n++].level = level;

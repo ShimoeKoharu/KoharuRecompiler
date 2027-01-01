@@ -257,8 +257,7 @@ static DWORD WINAPI guest_main(LPVOID arg) {
     { void module_coverage_start(Ctx *main_ctx); module_coverage_start(&c); }   /* nnro.c: SSBU_MODCOV=1 */
     { void os_apply_main_sched(void); os_apply_main_sched(); }                  /* os_threads.c: SSBU_OS_CONSOLE_CORES=1 */
     { void hitch_set_main(Ctx *c); hitch_set_main(&c); }      /* hitch.c: SSBU_HITCH */
-    g_main_stack_base = (uint64_t)stack;
-    g_main_stack_size = stack_size;
+    { void os_main_thread_stack(uint64_t stack, uint64_t size); os_main_thread_stack((uint64_t)stack, stack_size); }
 
     printf("\n[phase 1] nninitStartup\n");
     trace_printf("=== phase 1: nninitStartup\n");

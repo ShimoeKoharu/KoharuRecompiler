@@ -845,6 +845,13 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
     case MXOP_NOP: case MXOP_DEPBAR: case MXOP_MEMBAR: case MXOP_VOTE_vtg: case MXOP_CCTL: case MXOP_CCTLL: case MXOP_SSY: case MXOP_PBK: case MXOP_PCNT:
         break;
 
+    case MXOP_BAR: {       /* every thread of the work group waits here: mode "sync" with the barrier written in the instruction (bits 43, 44) */
+        if (e->in->stage != MX_COMPUTE) { fail(e, mx_op_name[op], "a work group barrier outside a compute shader"); break; }
+        if ((i & 0x0000009b00000000ull) != 0x0000008000000000ull || !MXB(i, 43, 1)) { fail(e, mx_op_name[op], "barrier mode of %016llx", (unsigned long long)i); break; }
+        emit(e, "memoryBarrier(); groupMemoryBarrier(); barrier();");       /* what was written before it (shared memory, images) is there for the others after it */
+        break;
+    }
+
     /* ---- float arithmetic */
     case MXOP_FADD_reg: case MXOP_FADD_cbuf: case MXOP_FADD_imm:
         b = op == MXOP_FADD_reg ? R20 : op == MXOP_FADD_cbuf ? CB(e, i) : F20(e, i);
@@ -1292,20 +1299,28 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
         emit(e, "uint64_t lo = packUint2x32(uvec2(%s, %s));%s %s = %s + unpackUint2x32(lo >> %uu).x;", A8, R39, neg ? " lo = ~lo + 1ul;" : "", DST, b, 32 - scale);
         break;
     }
-    case MXOP_SULD: case MXOP_SUST: {                       /* image load / store */
+    case MXOP_SULD: case MXOP_SUST: case MXOP_SUATOM: {     /* image load / store / atomic operation */
         /* type (bits 33..35): 0 1D, 1 buffer, 2 1D array, 3 2D, 4 2D array, 5 3D; .D (bit 52): typed, size in bits 20..22;
          * otherwise .P: the texture's own format, component mask in bits 20..23 */
         static const char *const ity[6] = {"1D", "Buffer", "1DArray", "2D", "2DArray", "3D"};
         static const uint16_t typed_fmt[7] = {0x8232, 0x8231, 0x8234, 0x8233, 0x8236, 0x823C, 0x8D70};   /* R8UI R8I R16UI R16I R32UI RG32UI RGBA32UI */
         unsigned ty = MXB(i, 33, 3), typed = MXB(i, 52, 1), szf = MXB(i, 20, 3), swz = MXB(i, 20, 4), off = MXB(i, 36, 13), r = MXB(i, 0, 8), cr = MXB(i, 8, 8);
         int ld = op == MXOP_SULD;
-        const char *nm = ld ? "SULD" : "SUST";
-        if (!MXB(i, 51, 1)) { fail(e, ld ? "SULD (bindless)" : "SUST (bindless)", "%s with an image handle in a register", nm); break; }
+        const char *nm = ld ? "SULD" : op == MXOP_SUST ? "SUST" : "SUATOM";
+        /* SUATOM: size in bits 51..53 (0 U32, 1 S32), operation in 29..32, operand register in 20..27, bindless in bit 54; gives the old value */
+        unsigned at = op == MXOP_SUATOM, aop = MXB(i, 29, 4), asz = MXB(i, 51, 3);
+        if (at) {
+            if (MXB(i, 54, 1)) { fail(e, "SUATOM (bindless)", "%s with an image handle in a register", nm); break; }
+            if (asz > 1 || aop > 8 || aop == 3 || aop == 4) { fail(e, nm, "%s operation %u size %u", nm, aop, asz); break; }
+            typed = 1; szf = 4; swz = 0;
+        } else if (!MXB(i, 51, 1)) { fail(e, ld ? "SULD (bindless)" : "SUST (bindless)", "%s with an image handle in a register", nm); break; }
         if (MXB(i, 49, 2)) { fail(e, nm, "%s with clamp mode %u", nm, MXB(i, 49, 2)); break; }
-        if (ty > 5 || (typed && (szf > 6 || MXB(i, 23, 1)))) { fail(e, nm, "%s type %u size %u", nm, ty, szf); break; }
+        if (ty > 5 || (typed && !at && (szf > 6 || MXB(i, 23, 1)))) { fail(e, nm, "%s type %u size %u", nm, ty, szf); break; }
         if (off < 72 || (off & 1) || (off - 72) / 2 >= 8) { fail(e, nm, "image handle at constant buffer word %u", off); break; }
         unsigned k = (off - 72) / 2;
         uint16_t fmt = typed ? typed_fmt[szf] : e->in->image_format[k];
+        int is_signed = at && asz == 1 && (aop == 1 || aop == 2);              /* only min and max care about the sign */
+        if (is_signed) fmt = 0x8235;                                           /* R32I */
         const char *coords;
         switch (ty) {
         case 0: case 1: coords = IR(e, cr); break;
@@ -1317,11 +1332,16 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
         if ((e->images >> k & 1) && (e->image_type[k] != ty || e->image_fmt[k] != fmt)) { fail(e, nm, "image %u used with two types or formats", k); break; }
         if (ld && !img_qualifier(fmt, NULL)) { fail(e, "SULD.P", "typeless image load from image %u whose format (0x%x) is not known", k, fmt); break; }
         e->images |= 1u << k; e->image_type[k] = (uint8_t)ty; e->image_fmt[k] = fmt;
-        if (ld) e->images_read |= 1u << k; else e->images_written |= 1u << k;
+        if (ld || at) e->images_read |= 1u << k;
+        if (!ld) e->images_written |= 1u << k;
         (void)ity;
         int cls = 0;
         img_qualifier(fmt, &cls);                                 /* 0 float, 1 uint, 2 int */
-        if (ld) {
+        if (at) {
+            static const char *const fn[9] = {"Add", "Min", "Max", NULL, NULL, "And", "Or", "Xor", "Exchange"};
+            emit(e, "uint ov = uint(imageAtomic%s(mx_img%u, %s, %s));", fn[aop], k, coords, is_signed ? S(e, "int(%s)", X(e, MXB(i, 20, 8))) : X(e, MXB(i, 20, 8)));
+            if (r != 255) emit(e, " %s = ov;", D(e, r));
+        } else if (ld) {
             emit(e, "%svec4 tv = imageLoad(mx_img%u, %s);", cls == 1 ? "u" : cls == 2 ? "i" : "", k, coords);
             if (typed) { unsigned n = szf == 5 ? 2 : szf == 6 ? 4 : 1; for (unsigned q = 0; q < n; q++) if (r != 255) emit(e, " %s = uint(tv[%u]);", D(e, r + q), q); }
             else {

@@ -2481,5 +2481,6 @@ void register_tomo_imports(void) {
     register_imports(tomo_overrides, (int)(sizeof tomo_overrides / sizeof tomo_overrides[0]));
     for (size_t i = 0; i < sizeof sdk_lock_overrides / sizeof sdk_lock_overrides[0]; i++)
         sdk_host_override(sdk_lock_overrides[i].name, sdk_lock_overrides[i].fn);
+    { void gamefix_install(void); gamefix_install(); }   /* gamefix.c */
     heaplog_install();
 }

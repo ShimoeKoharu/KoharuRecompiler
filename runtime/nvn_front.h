@@ -35,6 +35,7 @@ typedef struct VNode { EView e; TexObj o; struct VNode *next; uint32_t copy_gen;
 typedef struct Tex {
     TexBuilder b;
     volatile LONG dead;
+    volatile LONG kept;                    /* nvn_gl.c tex_finalize: given back through a copy of its object, lives on for its pool entry */
     volatile LONG pool_refs;               /* nvn_gl.c: texture pool entries naming it; a finalized texture keeps its GL object while any does */
     uint8_t *mem, *limit;                  /* storage in the memory pool and the end of that pool */
     uint64_t guest;                        /* the NVNtexture */

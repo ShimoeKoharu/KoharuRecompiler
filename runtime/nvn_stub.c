@@ -120,6 +120,7 @@ void nvn_gl_lists_pool_gone(uint64_t pool);   /* nvn_gl.c: command lists recorde
 static void pool_finalize(Ctx *c) {
     NvnObj *o = nobj(A0);
     nvn_front_memory_retire(o->memory, o->size);
+    { void nvn_front_kept_gone(uint64_t mem, uint64_t size); nvn_front_kept_gone(o->memory, o->size); }
     nvn_gl_lists_pool_gone(A0);
     nvn_label_drop(A0); nobj_drop(A0);
 }

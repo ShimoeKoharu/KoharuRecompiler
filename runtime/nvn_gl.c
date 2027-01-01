@@ -2249,6 +2249,7 @@ static void tex_copy_back(Tex *t, const View *v) {
  * photos): the float ones there are lighting data drawn every frame (8x8 RGBA32F, 64x64 and 256x256 RGBA16F, 0.6 MB and 11
  * levels a frame) that the game reads after its own InvalidateMappedRange (job_invalidate), and copied back each batch
  * they made the early waits wait for the batch. Nor the ones the game invalidates itself. */
+int nvn_front_tex_is_window(const Tex *t);
 static int rt_cpu_format(int f) { return f == 0x25 || f == 0x37 || f == 0x38 || (f >= 0x99 && f <= 0x9C); }      /* RGBA8, sRGB8_A8, BGRA8 */
 static struct { Tex *t; View v; } g_cpurt[32];
 static int g_cpurt_n;
@@ -4690,6 +4691,13 @@ static int g_rt0_layer, g_rt0_level, g_rt0_vset;      /* the draw log: layer / l
  * one rendered last before a draw reads it (alias_refresh). Seen: the 140x900 side panels of the residents list showed
  * another target's leftovers as coloured noise. */
 static long long g_rt_tick;
+/* One shape: also a 2D texture (target 1) and a 2D array of a single layer (target 4). Super Mario 3D World draws the light
+ * of a scene into such an array and goes on in a 2D texture over the same memory; apart, the whole 3D picture stayed black. */
+static int rt_same_shape(const Tex *o, const Tex *t) {
+    if (o->b.width != t->b.width || o->b.height != t->b.height || o->b.format != t->b.format || o->b.levels != t->b.levels || o->b.samples != t->b.samples) return 0;
+    if (o->b.target == t->b.target) return o->b.depth == t->b.depth;
+    return ((o->b.target == 1 && t->b.target == 4) || (o->b.target == 4 && t->b.target == 1)) && o->b.depth <= 1 && t->b.depth <= 1;
+}
 static void rt_alias_note(Tex *t) {
     t->rt_tick = ++g_rt_tick;
     if (!t->mem || !t->storage) return;
@@ -4697,8 +4705,7 @@ static void rt_alias_note(Tex *t) {
     AcquireSRWLockShared(&g_tex_range_lock);
     for (size_t i = tex_range_lower(begin); i < g_tex_range_count && g_tex_ranges[i].begin == begin; i++) {
         Tex *o = g_tex_ranges[i].tex;
-        if (o == t || o->dead || o->b.width != t->b.width || o->b.height != t->b.height || o->b.depth != t->b.depth || o->b.format != t->b.format
-            || o->b.target != t->b.target || o->b.levels != t->b.levels || o->b.samples != t->b.samples) continue;
+        if (o == t || o->dead || !rt_same_shape(o, t)) continue;
         o->alias_from = t; g_alias_any = 1;
     }
     ReleaseSRWLockShared(&g_tex_range_lock);
@@ -4712,7 +4719,7 @@ static void alias_refresh(Tex *t) {
     GLenum tg = gl_target(t->b.target, t->b.samples);
     int w = tw(t), h = th(t), d = tex_layers(&t->b);
     for (int l = 0; l < t->glevels && l < a->glevels; l++)
-        glCopyImageSubData(a->o.gl, tg, l, 0, 0, 0, t->o.gl, tg, l, 0, 0, 0, lvl(w, l), lvl(h, l), t->b.target == 2 ? lvl(t->b.depth > 0 ? t->b.depth : 1, l) : d);
+        glCopyImageSubData(a->o.gl, gl_target(a->b.target, a->b.samples), l, 0, 0, 0, t->o.gl, tg, l, 0, 0, 0, lvl(w, l), lvl(h, l), t->b.target == 2 ? lvl(t->b.depth > 0 ? t->b.depth : 1, l) : d);
     t->alias_tick = a->rt_tick;
 }
 /* A texture's new GL storage starts with the texels of the newest picture drawn into a texture of its shape over the same
@@ -4727,8 +4734,7 @@ static void alias_inherit(Tex *t) {
     for (size_t i = tex_range_lower(begin); i < g_tex_range_count && g_tex_ranges[i].begin == begin; i++) {
         Tex *o = g_tex_ranges[i].tex;
         if (o == t || !o->o.gl || o->o.gl == t->o.gl || !o->rt_tick || (best && o->rt_tick <= best->rt_tick)) continue;
-        if (o->b.width != t->b.width || o->b.height != t->b.height || o->b.depth != t->b.depth || o->b.format != t->b.format
-            || o->b.target != t->b.target || o->b.levels != t->b.levels || o->b.samples != t->b.samples || o->rw != t->rw) continue;
+        if (!rt_same_shape(o, t) || o->rw != t->rw) continue;
         best = o;
     }
     ReleaseSRWLockShared(&g_tex_range_lock);
@@ -4736,7 +4742,7 @@ static void alias_inherit(Tex *t) {
     GLenum tg = gl_target(t->b.target, t->b.samples);
     int w = tw(t), h = th(t), d = tex_layers(&t->b);
     for (int l = 0; l < t->glevels && l < best->glevels; l++)
-        glCopyImageSubData(best->o.gl, tg, l, 0, 0, 0, t->o.gl, tg, l, 0, 0, 0, lvl(w, l), lvl(h, l), t->b.target == 2 ? lvl(t->b.depth > 0 ? t->b.depth : 1, l) : d);
+        glCopyImageSubData(best->o.gl, gl_target(best->b.target, best->b.samples), l, 0, 0, 0, t->o.gl, tg, l, 0, 0, 0, lvl(w, l), lvl(h, l), t->b.target == 2 ? lvl(t->b.depth > 0 ? t->b.depth : 1, l) : d);
     while (glGetError()) {}
     t->alias_tick = best->rt_tick; t->gpu_written = 1;
     {   static int nlog; logf_limited(&nlog, 5, "nvn_gl: new texture %dx%d format 0x%x takes the texels of the texture drawn last over its memory\n", t->b.width, t->b.height, t->b.format); }
@@ -4795,8 +4801,7 @@ Tex *nvn_front_alias_newest(Tex *t, long long after, int same_rw) {
     for (size_t i = tex_range_lower(begin); i < g_tex_range_count && g_tex_ranges[i].begin == begin; i++) {
         Tex *o = g_tex_ranges[i].tex;
         if (o == t || o->dead || !o->vk || o->vk == t->vk || o->rt_tick <= after || (best && o->rt_tick <= best->rt_tick)) continue;
-        if (o->b.width != t->b.width || o->b.height != t->b.height || o->b.depth != t->b.depth || o->b.format != t->b.format
-            || o->b.target != t->b.target || o->b.levels != t->b.levels || o->b.samples != t->b.samples || (same_rw && o->rw != t->rw)) continue;
+        if (!rt_same_shape(o, t) || (same_rw && o->rw != t->rw)) continue;
         best = o;
     }
     ReleaseSRWLockShared(&g_tex_range_lock);
@@ -4872,7 +4877,7 @@ static void set_targets(int n, const TargetRef *col, const TargetRef *depth) {
         if (!S.fbo_w) { int l = (col[i].view.set & 0x81) == 0x81 ? col[i].view.lvl0 : 0; S.fbo_w = lvl(t->b.width, l); S.fbo_h = lvl(t->b.height, l); }
         if (i == 0) S.color0 = t;
         S.color[i] = t;
-        if (t->cpu_read && !t->game_inval && rt_cpu_format(t->b.format)) rt_note_cpu_read(t, &col[i].view);      /* back to guest memory at the batch end (the face paint's canvas) */
+        if (t->cpu_read && !t->game_inval && rt_cpu_format(t->b.format) && !nvn_front_tex_is_window(t)) rt_note_cpu_read(t, &col[i].view);      /* back to guest memory at the batch end (the face paint's canvas) */
     }
     if (depth && depth->tex && !depth->tex->dead) {
         Tex *t = depth->tex;
@@ -8861,16 +8866,47 @@ static void tex_initialize(Ctx *c) {                   /* (texture, builder) */
     do { t->all_next = g_all_tex; } while (InterlockedCompareExchangePointer((void *volatile *)&g_all_tex, t, t->all_next) != t->all_next);
     RET(1);
 }
+/* TEST: SSBU_POOLLOG=<hex id>: what is registered under that texture id, and when that texture is finalized (the first 400 lines) */
+static int pool_log_id(void) { static int id = -2; if (id == -2) { const char *e = getenv("SSBU_POOLLOG"); id = e ? (int)strtol(e, NULL, 16) : -1; } return id; }
+static Tex *g_pool_log_tex; static int g_pool_log_n;
+static void tex_retire(Tex *t) {                       /* the texture is gone: no draw finds it any more */
+    if (InterlockedExchange(&t->dead, 1)) return;
+    tex_range_remove(t);
+    t->dead_frame = g_st.frames;
+    defer_free(K_TEX, t);
+}
+/* A game may copy an NVNtexture byte by byte and give the copies back one by one. On the console that only clears a copy; what
+ * draws use is the texture pool's entry, plain data that stays good until it is written anew or the memory goes. Nintendo EPD's
+ * "agl" library counts on it (Super Mario 3D World, 0x710075bb70: it finds the entry of a texture it has seen before and does
+ * not register it again); with the texture gone at the first copy the scene's picture was missing in the last pass: black.
+ * So: given back through a copy while an entry still names it, the texture stays until the entry or its memory goes. */
 static void tex_finalize(Ctx *c) {
     if (g_rb == &rb_vk) gl_barrier();                    /* OpenGL: the deferred free after the queued commands is enough (see gl_housekeeping) */
     Tex *t = hobj(A0, K_TEX);
     if (!t) return;
-    if (!t->dead) tex_range_remove(t);
-    t->dead_frame = g_st.frames;
-    InterlockedExchange(&t->dead, 1);
+    if (g_pool_log_tex == t && g_pool_log_n++ < 400) printf("poollog: frame %lld: that texture is finalized through the object at %llx (made at %llx), pool entries %d, dead %d, from %llx\n", (long long)g_st.frames, (unsigned long long)A0, (unsigned long long)t->guest, (int)t->pool_refs, (int)t->dead, (unsigned long long)c->x[30]);
     wr32(A0 + 8, 0);
     nvn_label_drop(A0);
-    defer_free(K_TEX, t);
+    if (A0 != t->guest && t->pool_refs > 0 && !t->dead) {
+        static LONG said;
+        if (!InterlockedExchange(&t->kept, 1) && InterlockedIncrement(&said) <= 3)
+            printf("nvn: texture %dx%d format 0x%x given back through a copy of its object: kept for its texture pool entry\n", t->b.width, t->b.height, t->b.format);
+        return;
+    }
+    tex_retire(t);
+}
+/* nvn_stub.c, nvnMemoryPoolFinalize: the textures kept for a pool entry end with their memory */
+void nvn_front_kept_gone(uint64_t mem, uint64_t size) {
+    for (;;) {
+        Tex *t = NULL;
+        AcquireSRWLockShared(&g_tex_range_lock);
+        for (size_t i = tex_range_lower(mem); i < g_tex_range_count && g_tex_ranges[i].begin < mem + size && !t; i++) if (g_tex_ranges[i].tex->kept) t = g_tex_ranges[i].tex;
+        ReleaseSRWLockShared(&g_tex_range_lock);
+        if (!t) return;
+        gl_barrier();
+        t->kept = 0;
+        tex_retire(t);
+    }
 }
 #define TEXGET(name, expr) static void name(Ctx *c) { Tex *t = hobj(A0, K_TEX); RET(t ? (expr) : 0); }
 TEXGET(tex_get_flags, t->b.flags)
@@ -8967,11 +9003,18 @@ static void tpool_register(Ctx *c) {                   /* (pool, id, texture, vi
     memset(&e, 0, sizeof e);
     e.tex = hobj(A2, K_TEX);
     if (A3) memcpy(&e.view, P(A3), sizeof e.view);
+    if (pool_log_id() >= 0 && (int)A1 == pool_log_id() && g_pool_log_n++ < 400) {
+        g_pool_log_tex = e.tex;
+        printf("poollog: frame %lld: id %x = texture object %llx %dx%d format 0x%x target %d levels %d depth %d samples %d mem %p, from %llx\n", (long long)g_st.frames, (unsigned)A1, (unsigned long long)A2,
+               e.tex ? e.tex->b.width : 0, e.tex ? e.tex->b.height : 0, e.tex ? e.tex->b.format : 0, e.tex ? e.tex->b.target : 0, e.tex ? e.tex->b.levels : 0, e.tex ? e.tex->b.depth : 0, e.tex ? e.tex->b.samples : 0, e.tex ? (void *)e.tex->mem : NULL, (unsigned long long)c->x[30]);
+    }
     AcquireSRWLockExclusive(&g_pool_lock);
     Tex *old = tp->e[(uint32_t)A1].tex;
-    if (old != e.tex) { if (e.tex) InterlockedIncrement(&e.tex->pool_refs); if (old) InterlockedDecrement(&old->pool_refs); }
+    LONG left = 1;
+    if (old != e.tex) { if (e.tex) InterlockedIncrement(&e.tex->pool_refs); if (old) left = InterlockedDecrement(&old->pool_refs); }
     tp->e[(uint32_t)A1] = e;
     ReleaseSRWLockExclusive(&g_pool_lock);
+    if (left <= 0 && old->kept) { old->kept = 0; tex_retire(old); }
 }
 
 /* ---- small state objects: contents live in the guest object */
@@ -10013,7 +10056,7 @@ static void tpool_finalize(Ctx *c) {
     TexPool *tp = hobj(A0, K_TPOOL);
     if (!tp) return;
     AcquireSRWLockExclusive(&g_pool_lock);
-    for (int i = 0; i < tp->count; i++) if (tp->e[i].tex) { InterlockedDecrement(&tp->e[i].tex->pool_refs); tp->e[i].tex = NULL; }
+    for (int i = 0; i < tp->count; i++) if (tp->e[i].tex) { Tex *t = tp->e[i].tex; tp->e[i].tex = NULL; if (InterlockedDecrement(&t->pool_refs) <= 0 && t->kept) { t->kept = 0; tex_retire(t); } }
     tp->count = 0;                                      /* the record itself stays: recorded SetTexturePool commands may still name it */
     ReleaseSRWLockExclusive(&g_pool_lock);
     wr32(A0 + 8, 0);
@@ -10166,7 +10209,8 @@ static void rec_debug(Ctx *c, int kind, uint64_t id, uint64_t text) {
     if (n) memcpy(BLOB(m), P(text), n);
     BLOB(m)[n] = 0;
 }
-static void cmd_push_group(Ctx *c) { rec_debug(c, 0, A1, A2); }               /* (cmdbuf, domain, description) */
+static void cmd_push_group(Ctx *c) { rec_debug(c, 0, 0, A1); }                /* (cmdbuf, description) */
+static void cmd_push_group_id(Ctx *c) { rec_debug(c, 0, A1, A2); }            /* (cmdbuf, domain, description) */
 static void cmd_pop_group(Ctx *c) { rec_debug(c, 1, 0, 0); }
 static void cmd_marker(Ctx *c) { rec_debug(c, 2, 0, A1); }                    /* (cmdbuf, description) */
 static void cmd_marker_id(Ctx *c) { rec_debug(c, 2, A1, A2); }                /* (cmdbuf, domain, description) */
@@ -10741,8 +10785,8 @@ static const struct { const char *name; ImportFn fn; } k_nvn[] = {
     {"nvnCommandBufferReportCounter", cmd_report_counter}, {"nvnCommandBufferReportValue", cmd_report_value}, {"nvnCommandBufferFenceSync", cmd_fence_sync},
     {"nvnCommandBufferWaitSync", cmd_wait_sync}, {"nvnCommandBufferSignalEvent", cmd_signal_event}, {"nvnCommandBufferWaitEvent", cmd_wait_event},
     {"nvnCommandBufferDrawTexture", cmd_draw_texture},
-    {"nvnCommandBufferBindCoverageModulationTable", cmd_covmod_table},{"nvnCommandBufferPushDebugGroup", cmd_push_group}, {"nvnCommandBufferPushDebugGroupStatic", cmd_push_group},
-    {"nvnCommandBufferPushDebugGroupDynamic", cmd_push_group}, {"nvnCommandBufferPopDebugGroup", cmd_pop_group}, {"nvnCommandBufferPopDebugGroupId", cmd_pop_group},
+    {"nvnCommandBufferBindCoverageModulationTable", cmd_covmod_table},{"nvnCommandBufferPushDebugGroup", cmd_push_group}, {"nvnCommandBufferPushDebugGroupStatic", cmd_push_group_id},
+    {"nvnCommandBufferPushDebugGroupDynamic", cmd_push_group_id}, {"nvnCommandBufferPopDebugGroup", cmd_pop_group}, {"nvnCommandBufferPopDebugGroupId", cmd_pop_group},
     {"nvnCommandBufferInsertDebugMarker", cmd_marker}, {"nvnCommandBufferInsertDebugMarkerStatic", cmd_marker_id}, {"nvnCommandBufferInsertDebugMarkerDynamic", cmd_marker_id},
     {"nvnCommandBufferSetDebugLabel", cmd_set_label},
     /* no effect on this platform by the meaning of the call itself: each one is explained in nvn_audit_notes.tsv */

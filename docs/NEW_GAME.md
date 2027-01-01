@@ -45,12 +45,13 @@ These go after `--env` (one each), and work with every game:
 | `SSBU_FRAMEDRAWS=<frame>` | the number of draws in 60 frames from there |
 | `SSBU_CRASH_MEM=1`, `SSBU_CRASH_PEEK="x1:0:8"` | at a crash: the memory every register points to, or what is found along a chain of pointers from one |
 | `SSBU_MIIMAKER="  >>v*!"` | uses the Mii maker by itself (`runtime/miimaker.c`, `test_keys`) |
-| `SSBU_VK_UILOG=<frame>` | every pass, draw and copy of that frame, with its textures |
+| `SSBU_VK_UILOG=<frame>` | every pass, draw and copy of that frame, with its textures; small 3D colour tables are written out after each pass into them |
+| `SSBU_POOLLOG=<texture id>` | (hexadecimal) who registers, replaces and ends that entry of the texture pool |
 
 ## How far the others are
 
 | Game | State |
 |---|---|
 | Miitopia | 60 frames a second from the start through the Mii maker and the intro to the first world map. The console's Mii editor is replaced by our own (`runtime/miimaker.c`, heads drawn by `runtime/miirender.c`), which needs the Mii parts of the system (title `0100000000000802`); `scripts/system_parts.py` takes them from your own files. |
-| Super Mario 3D World + Bowser's Fury | Shows its title and the choice of mode. Loading a level stops every time in `f_7100876230`: the model "UkiboFloat" (a Goomba's swim ring, one shape) is added to the material groups of the Goomba itself, whose shape number 3 is outside its list. Some starts stay black from the first picture and never open the save. |
+| Super Mario 3D World + Bowser's Fury | 60 frames a second: title, world map, level 1-1 (running, jumping, losing a life) and saving; the start of Bowser's Fury. What it needed: a thread's stack in its `ThreadType` (`runtime/os_threads.c`; without it loading a level stopped), a race of the game's own between its background jobs closed (`runtime/gamefix.c`: some starts stayed black), textures used through a byte copy of their object kept (`tex_retire`), and the slices of a 3D texture drawn as separate targets. Open: in two of some twenty runs of Bowser's Fury a stretched shape lay across the picture for about half a second. It is not vertices past the end of a buffer, a mesh rewritten after the submission, or an empty shader cache: each was tried. |
 | Super Mario RPG | Unity (IL2CPP). Starts its own code and stops before the first picture, at the setup of its RAM disk (`nn::fs::MountRamDisk`, `fseek`, `ftell`); about 340 functions are missing in all, and its films need a player of their own (`subsdk0`). |

@@ -469,9 +469,19 @@ static DWORD WINAPI thread_main(LPVOID arg) {
     return 0;
 }
 
+/* The stack's address and size in the ThreadType itself, +0x50 and +0x58 in every SDK seen (10.4 to 20: nn::os::GetCurrentStackInfo
+ * reads them there). Games read them without asking the SDK: sead's "is this text on a stack?" decides with them whether a name has to
+ * be copied. With zeros there Super Mario 3D World kept names in buffers long gone, took two models for the same and crashed. */
+static void thread_type_stack(uint64_t type, uint64_t stack, uint64_t size) { if (type) { wr64(type + 0x50, stack); wr64(type + 0x58, size); } }
+void os_main_thread_stack(uint64_t stack, uint64_t size) {
+    g_main_stack_base = stack; g_main_stack_size = size;
+    thread_type_stack((uint64_t)(uintptr_t)g_main_thread, stack, size);
+}
+
 static void os_CreateThread(Ctx *c) {                 /* (ThreadType*, fn, arg, stack, stackSize, priority[, core]) */
     Obj *o = obj(A0);
     o->fn = A1; o->arg = A2; o->stack = A3; o->stack_size = A4; o->priority = (int)c->x[5];
+    thread_type_stack(A0, A3, A4);
     o->finished = 0; o->thread = NULL; o->name = 0;
     o->ideal_core = OS_DEFAULT_CORE; o->core_mask = 1ull << OS_DEFAULT_CORE; o->core_set = 1;
     RET(0);
