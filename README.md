@@ -49,6 +49,7 @@ The [original project](#credits-and-licence) was tested by its author and player
 ## Features
 
 - **A simple builder:** choose the game, choose your files, build, play.
+- **Menu entries and shortcuts** for every game; the builder repairs them when you move its folder.
 - **Updates** from inside the builder; only what changed is built again.
 - **Resolution** from 540p to 4K and above; 1440p by default. Widescreen up to 21:9.
 - **Upscaling:** AMD FSR 1, 2 and 3, and a temporal upscaler of this project's own. AMD FSR 4 and NVIDIA DLSS work with one extra file that you
@@ -85,7 +86,8 @@ cd KoharuRecompiler
 ./KoharuRecompiler.sh
 ```
 
-Choose a game and your files, press **Build the game**, then **Play**. Missing system packages are installed first, and your desktop asks for your password
+Choose a game and your files, press **Build the game**, then **Play**. Each game also gets an entry in your application menu and on your desktop, unless you
+untick that. Missing system packages are installed first, and your desktop asks for your password
 once for that. Compiling Tomodachi Life took about 15 minutes on the PC above; an older one can need an hour or two. You can stop and go on later.
 
 More, with Steam Deck, updates and troubleshooting: [docs/LINUX.md](docs/LINUX.md).
@@ -97,7 +99,7 @@ More, with Steam Deck, updates and troubleshooting: [docs/LINUX.md](docs/LINUX.m
    unpack it into a folder of its own. GitHub's "Source code" files are not enough: the Windows programs are only in that zip.
 3. Open **`KoharuRecompiler.cmd`**. Windows may warn that the program is unknown, because it is not signed.
 4. Choose a game and your files, and press **Build the game**. This can take an hour or more.
-5. Press **Play**.
+5. Press **Play**, or use the game's shortcut on the desktop or in the Start menu.
 
 The installer downloads only the tools it needs, such as the LLVM compiler, libopus and FFmpeg, each checked against a fixed SHA-256. Some of them come
 from the original project's download page.

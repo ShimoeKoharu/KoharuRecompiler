@@ -28,6 +28,15 @@ EXE, GAME_DLL, LAUNCHER = 'tomodachi_native.exe', 'tomodachi_game.dll', 'Tomodac
 LINUX = sys.platform.startswith('linux')
 
 
+def tell(text):
+    """Said in the terminal, or in a small window when the game was started by its shortcut (Windows, pythonw: there is no terminal)."""
+    if sys.stdout is not None:
+        print(text)
+    else:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, text, 'KoharuRecompiler', 0x30)
+
+
 def refresh_mods(build, env):
     """A mod folder the player put in or changed by hand: its tables are merged before the game reads them (modlib.py)."""
     try:
@@ -118,14 +127,14 @@ def main():
     build = os.path.abspath(a.build or g.build_dir(False))
     work = os.path.join(build, 'work')
     if not (os.path.isfile(os.path.join(work, EXE)) and os.path.isfile(os.path.join(build, 'state.json'))):
-        print('The game is not built yet (looked in %s): start "Tomodachi Life Launcher.exe" and press INSTALL first.' % build)
+        tell('%s is not built yet (looked in %s). Open KoharuRecompiler and press "Build the game".' % (g.name, build))
         return 1
     gone = [f for f in (GAME_DLL, 'SDL3.dll') if not os.path.isfile(os.path.join(work, f))]
     if gone:
-        print('The game files are incomplete: %s missing in %s.\n'
-              'Usually an antivirus removed it (Windows Security > Virus & threat protection > Protection history: restore it\n'
-              'and allow it), or the installation stopped before the end. Start "Tomodachi Life Launcher.exe" and press\n'
-              'INSTALL: it makes the missing files again in a few minutes.' % (', '.join(gone), work))
+        tell('The game files are incomplete: %s missing in %s.\n'
+             'Usually an antivirus removed it (Windows Security > Virus & threat protection > Protection history: restore it\n'
+             'and allow it), or the installation stopped before the end. Open KoharuRecompiler and press "Build the\n'
+             'game": it makes the missing files again in a few minutes.' % (', '.join(gone), work))
         return 1
     if g.id == games.DEFAULT and not a.direct and os.path.isfile(os.path.join(work, LAUNCHER)):      # (the launcher is Tomodachi Life's)
         subprocess.Popen([os.path.join(work, LAUNCHER)], cwd=work, close_fds=True)
@@ -160,7 +169,8 @@ def main():
     cmd = [exe, os.path.join(build, 'binaries', state.get('game_version', '1.0.0'), 'main.elf'), str(a.seconds)]
     t0 = time.time()
     with open(log, 'wb') as out:
-        p = subprocess.run(cmd, cwd=work, env=env, stdout=out, stderr=subprocess.STDOUT)
+        # as the launcher starts it: the game is a console program, and its output goes to the log: no empty black window beside it
+        p = subprocess.run(cmd, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, creationflags=0x08000000)
     print('game exited with code %d after %.0f s' % (p.returncode, time.time() - t0))
     return p.returncode
 

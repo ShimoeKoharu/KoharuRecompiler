@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The whole Linux install in one command (docs/LINUX.md): the build's dependencies (scripts/linux/install_deps.sh, asks
 # for sudo once), your game files unpacked into build-linux (when you give packages), the game built from them
-# (scripts/setup.py --target linux, about 40 minutes, resumable: run it again after an interruption), and "Tomodachi Life" in
+# (scripts/setup.py --target linux, about 40 minutes, resumable: run it again after an interruption), and the game in
 # your application menu (scripts/linux/install_desktop.sh).
 #
 #   scripts/linux/install.sh <game.xci|.nsp> [<update.nsp>]   your own packages; needs your console's prod.keys in ~/.switch
@@ -84,7 +84,6 @@ if [ -n "$BASE" ]; then
 fi
 "$PY" "$REPO/scripts/system_parts.py" --game "$GAME" --build "$BUILD" ${BASE:+"$BASE"} ${UPDATE:+"$UPDATE"}   # (the console's Mii parts, for a game that needs them)
 "$PY" "$REPO/scripts/setup.py" --target linux --game "$GAME" --dump "$DUMP" ${JOBS[@]+"${JOBS[@]}"}
-if [ "$GAME" != tomodachi ]; then MENU=0      # (a menu entry only for a game that can be played)
-elif [ "$MENU" = 1 ]; then "$REPO/scripts/linux/install_desktop.sh"; else "$REPO/scripts/linux/install_desktop.sh" --folder-only; fi
+if [ "$MENU" = 1 ]; then "$REPO/scripts/linux/install_desktop.sh" --game "$GAME"; else "$REPO/scripts/linux/install_desktop.sh" --game "$GAME" --folder-only; fi
 echo
 echo "Installed. Start the game with: $REPO/play.sh$([ "$GAME" = tomodachi ] || echo " --game $GAME")$([ "$MENU" = 0 ] || echo " (or $NAME in your application menu)")"

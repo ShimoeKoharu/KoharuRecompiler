@@ -41,7 +41,8 @@ With a dump folder instead: `scripts/linux/install.sh "/path/to/your/dump"`. Pac
    from source into `deps/sdl3-linux`.
 2. **The build** (40 minutes to about 2 hours, depending on the CPU and the disk): the game's code is translated and
    compiled, and every shader of the game is prepared for Vulkan, so the first start has much less left to compile.
-3. **"Tomodachi Life" in your application menu.**
+3. **The game in your application menu** and on your desktop. `scripts/linux/install_desktop.sh --game <id>` makes them again, with `--remove` it takes
+   them away. When you moved the project folder, open `KoharuRecompiler.sh` once: it puts them right.
 
 ## Play
 

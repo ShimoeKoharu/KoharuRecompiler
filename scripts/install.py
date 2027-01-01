@@ -27,7 +27,7 @@ also written to build\\install_state.json; scripts/setup.py keeps its own build\
  7. media     libopus (the game's Opus sounds) into deps\\opus; FFmpeg (movies where Windows cannot play them) into
               deps\\ffmpeg, both SHA-256 checked.
  8. build     scripts/setup.py: deps stage convert tables lift sdk compile link prepare.
- 9. shortcuts "Tomodachi Life" on the desktop and in the Start menu, "Tomodachi Life - Installer" in the Start menu (scripts/shortcuts.py).
+ 9. shortcuts: the game on the desktop and in the Start menu, "Tomodachi Life - Installer" in the Start menu (scripts/shortcuts.py).
 (A 10th step cleared the downloaded-file mark over the scripts and exes, through PowerShell with its execution policy
 bypassed; with the launcher's hidden PowerShell it made antivirus programs warn about the release, 2026-11-02. Nothing needs
 it: the mark does not stop Python or the programs the installer starts.)
@@ -977,8 +977,6 @@ def step_build(cx, P):
 
 # ------------------------------------------------------------------------------------------------------ 9. shortcuts
 def step_shortcuts(cx):
-    if games.get().id != games.DEFAULT:
-        return 'skip', 'start the game from the window (shortcuts are made for games that can be played)'
     import shortcuts
     res = shortcuts.create_all(REPO, dry=cx.a.dry_run)
     for l in res:
@@ -1134,7 +1132,7 @@ def main(argv=None):
         cx.st.save()
     except OSError:
         pass
-    how = 'start "Tomodachi Life.exe" in this folder (or the Tomodachi Life shortcut)' if games.get().id == games.DEFAULT else 'start the game from the builder window'
+    how = 'start "Tomodachi Life.exe" in this folder (or the Tomodachi Life shortcut)' if games.get().id == games.DEFAULT else 'start the game from the builder window or its shortcut'
     say('Done: ' + how)
     P.emit(ev='done', ok=True, msg='Ready: ' + how)
     return 0

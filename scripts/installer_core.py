@@ -186,13 +186,20 @@ def restart(*args):
 
 
 def folder_shortcut():
-    """Linux: KoharuRecompiler.desktop in this folder, so the file manager shows the installer with its picture too."""
+    """Linux: KoharuRecompiler.desktop in this folder, so the file manager shows the installer with its picture too.
+    Windows: the games' shortcuts are put right after a move."""
     if LINUX:
         try:
             subprocess.run([os.path.join(HERE, 'linux', 'shortcut.sh'), os.path.join(REPO, 'KoharuRecompiler.desktop'), 'KoharuRecompiler',
                             'Build your games for this PC from your own game files', os.path.join(REPO, 'KoharuRecompiler.sh'),
                             os.path.join(REPO, 'assets', 'builder', '256.png')], capture_output=True, timeout=10)
         except (OSError, subprocess.SubprocessError):      # a folder that cannot be written to: only the picture is missing
+            pass
+    else:
+        try:
+            import shortcuts
+            shortcuts.moved()                              # the folder was moved: the games' shortcuts follow (Linux: KoharuRecompiler.sh)
+        except (OSError, subprocess.SubprocessError):
             pass
 
 

@@ -228,9 +228,9 @@ bool packages(const fs::path& dl, const fs::path& py, const fs::path& exe) {    
     return true;
 }
 
-// --shortcut <folder, @desktop or @programs> <name.lnk> <target> <working folder> <description> <icon, or "">: scripts/shortcuts.py. By COM:
+// --shortcut <folder, @desktop or @programs> <name.lnk> <target> <working folder> <description> <icon, or ""> [<arguments>]: scripts/shortcuts.py. By COM:
 // no PowerShell is started during an install (a hidden one is what antivirus programs look for, and it failed on some folder names).
-int make_shortcut(char** a) {
+int make_shortcut(char** a, const char* args) {
     static const CLSID kShellLink = {0x00021401, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     fs::path dir;
@@ -249,6 +249,7 @@ int make_shortcut(char** a) {
         sl->SetPath(fs::u8path(a[2]).wstring().c_str());
         sl->SetWorkingDirectory(fs::u8path(a[3]).wstring().c_str());
         sl->SetDescription(fs::u8path(a[4]).wstring().c_str());
+        sl->SetArguments(fs::u8path(args).wstring().c_str());
         if (a[5][0]) sl->SetIconLocation(fs::u8path(a[5]).wstring().c_str(), 0);
         IPersistFile* pf = nullptr;
         hr = sl->QueryInterface(__uuidof(IPersistFile), (void**)&pf);
@@ -1725,7 +1726,7 @@ void set_icon(SDL_Window* win) {
 
 int main(int argc, char** argv) {
     if (argc > 1 && !strcmp(argv[1], "--bootstrap")) { paths_init(); return boot::bootstrap(); }      // the INSTALL screen's first step: no window
-    if (argc > 7 && !strcmp(argv[1], "--shortcut")) return boot::make_shortcut(argv + 2);
+    if (argc > 7 && !strcmp(argv[1], "--shortcut")) return boot::make_shortcut(argv + 2, argc > 8 ? argv[8] : "");
     const char* shot = nullptr;
     std::string shot_screen;
     const char* import_dir = nullptr;
