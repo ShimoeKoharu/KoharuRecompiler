@@ -6945,7 +6945,7 @@ static void exec(const Cmd *m, int depth) {
         unsigned mask = (unsigned)a[4];
         if (!t || t->dead || !gl_has(glFramebufferTextureLayer, "glFramebufferTextureLayer")) break;
         memcpy(&v, blob, sizeof v); copy_region(blob + 24, r);
-        tex_sync(t);
+        tex_sync(t); alias_pull(t); rt_alias_note(t);
         t->gpu_written = 1; t->uploaded = 1; t->rt_gen++;
         int level = (v.set & 0x81) == 0x81 ? v.lvl0 : 0, layer = (v.set & 0x82) == 0x82 ? v.lay0 : 0, layered = t->b.target == 2 || t->b.target == 3 || t->b.target == 4 || t->b.target == 8 || t->b.target == 9;
         if (a[6]) { r[0] = r[1] = r[2] = 0; r[3] = lvl(t->b.width, level); r[4] = lvl(t->b.height, level); r[5] = t->b.target == 2 ? lvl(t->b.depth, level) : 1; }
