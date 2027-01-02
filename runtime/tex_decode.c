@@ -30,7 +30,7 @@ enum {
     GL_DEPTH24_STENCIL8_ = 0x88F0, GL_DEPTH32F_STENCIL8_ = 0x8CAD, GL_UNSIGNED_INT_24_8_ = 0x84FA, GL_FLOAT_32_UNSIGNED_INT_24_8_REV_ = 0x8DAD,
     GL_SRGB8_ = 0x8C41, GL_SRGB8_ALPHA8_ = 0x8C43, GL_RGBA4_ = 0x8056, GL_RGB5_ = 0x8050, GL_RGB5_A1_ = 0x8057, GL_RGB565_ = 0x8D62,
     GL_RGB10_A2_ = 0x8059, GL_RGB10_A2UI_ = 0x906F, GL_R11F_G11F_B10F_ = 0x8C3A, GL_RGB9_E5_ = 0x8C3D,
-    GL_UNSIGNED_SHORT_4_4_4_4_ = 0x8033, GL_UNSIGNED_SHORT_5_5_5_1_ = 0x8034, GL_UNSIGNED_SHORT_1_5_5_5_REV_ = 0x8366,
+    GL_UNSIGNED_SHORT_4_4_4_4_ = 0x8033, GL_UNSIGNED_SHORT_5_5_5_1_ = 0x8034, GL_UNSIGNED_SHORT_1_5_5_5_REV_ = 0x8366, GL_UNSIGNED_SHORT_4_4_4_4_REV_ = 0x8365,
     GL_UNSIGNED_SHORT_5_6_5_ = 0x8363, GL_UNSIGNED_SHORT_5_6_5_REV_ = 0x8364, GL_UNSIGNED_INT_2_10_10_10_REV_ = 0x8368,
     GL_UNSIGNED_INT_10F_11F_11F_REV_ = 0x8C3B, GL_UNSIGNED_INT_5_9_9_9_REV_ = 0x8C3E,
     GL_COMPRESSED_RGB_S3TC_DXT1_ = 0x83F0, GL_COMPRESSED_RGBA_S3TC_DXT1_ = 0x83F1, GL_COMPRESSED_RGBA_S3TC_DXT3_ = 0x83F2, GL_COMPRESSED_RGBA_S3TC_DXT5_ = 0x83F3,
@@ -112,12 +112,12 @@ static void fmt_build(void) {
         case 0x36: U("DEPTH32F_STENCIL8", GL_DEPTH32F_STENCIL8_, GL_DEPTH_STENCIL_, GL_FLOAT_32_UNSIGNED_INT_24_8_REV_, 8, 2); f->kind = TEX_KIND_DEPTH_STENCIL; f->is_float = 1; break;
         case 0x37: U("RGBX8_SRGB", GL_SRGB8_ALPHA8_, GL_RGBA_, GL_UNSIGNED_BYTE_, 4, 3); f->srgb = 1; break;
         case 0x38: U("RGBA8_SRGB", GL_SRGB8_ALPHA8_, GL_RGBA_, GL_UNSIGNED_BYTE_, 4, 4); f->srgb = 1; break;
-        /* packed 16-bit formats: taken in the OpenGL sense of the name (first component in the most significant bits),
-         * the same choice as nvn_gl.c. NOT verified against hardware; SSBU does not use them. */
-        case 0x39: U("RGBA4", GL_RGBA4_, GL_RGBA_, GL_UNSIGNED_SHORT_4_4_4_4_, 2, 4); break;
-        case 0x3A: U("RGB5", GL_RGB5_, GL_RGBA_, GL_UNSIGNED_SHORT_5_5_5_1_, 2, 3); break;
-        case 0x3B: U("RGB5A1", GL_RGB5_A1_, GL_RGBA_, GL_UNSIGNED_SHORT_5_5_5_1_, 2, 4); break;
-        case 0x3C: U("RGB565", GL_RGB565_, GL_RGB_, GL_UNSIGNED_SHORT_5_6_5_, 2, 3); break;
+        /* packed 16-bit formats: red in the lowest bits, as in RGBA8 and RGB10A2 (Miitopia's balloons, RGBA4, and its clothes, RGB565,
+         * are right only so); BGR565 the other way round. */
+        case 0x39: U("RGBA4", GL_RGBA4_, GL_RGBA_, GL_UNSIGNED_SHORT_4_4_4_4_REV_, 2, 4); break;
+        case 0x3A: U("RGB5", GL_RGB5_, GL_RGBA_, GL_UNSIGNED_SHORT_1_5_5_5_REV_, 2, 3); break;
+        case 0x3B: U("RGB5A1", GL_RGB5_A1_, GL_RGBA_, GL_UNSIGNED_SHORT_1_5_5_5_REV_, 2, 4); break;
+        case 0x3C: U("RGB565", GL_RGB565_, GL_RGB_, GL_UNSIGNED_SHORT_5_6_5_REV_, 2, 3); break;
         case 0x3D: U("RGB10A2", GL_RGB10_A2_, GL_RGBA_, GL_UNSIGNED_INT_2_10_10_10_REV_, 4, 4); break;
         case 0x3E: U("RGB10A2UI", GL_RGB10_A2UI_, GL_RGBA_INTEGER_, GL_UNSIGNED_INT_2_10_10_10_REV_, 4, 4); f->is_int = 1; break;
         case 0x3F: U("R11G11B10F", GL_R11F_G11F_B10F_, GL_RGB_, GL_UNSIGNED_INT_10F_11F_11F_REV_, 4, 3); f->is_float = 1; break;
@@ -142,7 +142,7 @@ static void fmt_build(void) {
         case 0x6A: U("RGB10A2I", GL_RGB10_A2UI_, GL_RGBA_INTEGER_, GL_UNSIGNED_INT_2_10_10_10_REV_, 4, 4); f->is_int = 1; break;
         case 0x6B: U("RGB10A2_UI2F", GL_RGB10_A2UI_, GL_RGBA_INTEGER_, GL_UNSIGNED_INT_2_10_10_10_REV_, 4, 4); break;
         case 0x6C: U("RGB10A2_I2F", GL_RGB10_A2UI_, GL_RGBA_INTEGER_, GL_UNSIGNED_INT_2_10_10_10_REV_, 4, 4); break;
-        case 0x95: U("BGR565", GL_RGB565_, GL_BGR_, GL_UNSIGNED_SHORT_5_6_5_, 2, 3); break;
+        case 0x95: U("BGR565", GL_RGB565_, GL_BGR_, GL_UNSIGNED_SHORT_5_6_5_REV_, 2, 3); break;
         case 0x96: U("BGR5", GL_RGB5_, GL_BGRA_, GL_UNSIGNED_SHORT_5_5_5_1_, 2, 3); break;
         case 0x97: U("BGR5A1", GL_RGB5_A1_, GL_BGRA_, GL_UNSIGNED_SHORT_5_5_5_1_, 2, 4); break;
         case 0x98: U("A1BGR5", GL_RGB5_A1_, GL_RGBA_, GL_UNSIGNED_SHORT_1_5_5_5_REV_, 2, 4); break;
@@ -1228,13 +1228,13 @@ int tex_convert_rgba8(int nf, const void *src, int w, int h, uint8_t *dst) {
         case 0x35: d[0] = d[1] = d[2] = (uint8_t)(v >> 24); d[3] = (uint8_t)(v & 0xFF); break;      /* depth in top 24 bits, stencil low byte */
         case 0x36: d[0] = d[1] = d[2] = f2u8(*(const float *)p); d[3] = p[4]; break;
         case 0x37: case 0x38: d[0] = p[0]; d[1] = p[1]; d[2] = p[2]; d[3] = nf == 0x38 ? p[3] : 255; break;
-        case 0x39: d[0] = rep8(v >> 12, 4); d[1] = rep8((v >> 8) & 15, 4); d[2] = rep8((v >> 4) & 15, 4); d[3] = rep8(v & 15, 4); break;
-        case 0x3A: case 0x3B: d[0] = rep8(v >> 11, 5); d[1] = rep8((v >> 6) & 31, 5); d[2] = rep8((v >> 1) & 31, 5); d[3] = nf == 0x3B ? ((v & 1) ? 255 : 0) : 255; break;
-        case 0x3C: d[0] = rep8(v >> 11, 5); d[1] = rep8((v >> 5) & 63, 6); d[2] = rep8(v & 31, 5); break;
+        case 0x39: d[0] = rep8(v & 15, 4); d[1] = rep8((v >> 4) & 15, 4); d[2] = rep8((v >> 8) & 15, 4); d[3] = rep8(v >> 12, 4); break;
+        case 0x3A: case 0x3B: d[0] = rep8(v & 31, 5); d[1] = rep8((v >> 5) & 31, 5); d[2] = rep8((v >> 10) & 31, 5); d[3] = nf == 0x3B ? ((v >> 15) ? 255 : 0) : 255; break;
+        case 0x3C: d[0] = rep8(v & 31, 5); d[1] = rep8((v >> 5) & 63, 6); d[2] = rep8(v >> 11, 5); break;
         case 0x3D: case 0x3E: d[0] = (uint8_t)((v & 1023) >> 2); d[1] = (uint8_t)(((v >> 10) & 1023) >> 2); d[2] = (uint8_t)(((v >> 20) & 1023) >> 2); d[3] = rep8(v >> 30, 2); break;
         case 0x3F: d[0] = f2u8(u11f(v & 2047)); d[1] = f2u8(u11f((v >> 11) & 2047)); d[2] = f2u8(u10f(v >> 22)); break;
         case 0x40: { float sc = (float)ldexp(1.0, (int)(v >> 27) - 15 - 9); d[0] = f2u8((v & 511) * sc); d[1] = f2u8(((v >> 9) & 511) * sc); d[2] = f2u8(((v >> 18) & 511) * sc); } break;
-        case 0x95: d[2] = rep8(v >> 11, 5); d[1] = rep8((v >> 5) & 63, 6); d[0] = rep8(v & 31, 5); break;
+        case 0x95: d[2] = rep8(v & 31, 5); d[1] = rep8((v >> 5) & 63, 6); d[0] = rep8(v >> 11, 5); break;
         case 0x96: case 0x97: d[2] = rep8(v >> 11, 5); d[1] = rep8((v >> 6) & 31, 5); d[0] = rep8((v >> 1) & 31, 5); d[3] = nf == 0x97 ? ((v & 1) ? 255 : 0) : 255; break;
         case 0x98: d[0] = rep8(v & 31, 5); d[1] = rep8((v >> 5) & 31, 5); d[2] = rep8((v >> 10) & 31, 5); d[3] = (v >> 15) ? 255 : 0; break;
         case 0x99: case 0x9A: case 0x9B: case 0x9C: d[0] = p[2]; d[1] = p[1]; d[2] = p[0]; d[3] = (nf == 0x9A || nf == 0x9C) ? p[3] : 255; break;

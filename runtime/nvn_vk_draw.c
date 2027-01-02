@@ -476,6 +476,10 @@ static uint64_t ring_raw(const void *p, uint64_t n) {
     uint64_t off = R.ring_pos;
     if (p) memcpy((uint8_t *)R.ring_mem.map + off, p, (size_t)n);
     R.ring_pos += n;
+    {   /* the gap up to the next range: zeros, not what the last lap left there (a shader that reads a little past a short range) */
+        const uint64_t gap = -R.ring_pos & (RING_ALIGN - 1);
+        if (gap && R.ring_pos + gap <= R.ring_size) memset((uint8_t *)R.ring_mem.map + R.ring_pos, 0, (size_t)gap);
+    }
     return off;
 }
 /* R.c2[s] (1408 bytes: texture sizes, TEX.B candidates) went into the ring at every draw of every stage: ~15 MB a frame of
@@ -545,8 +549,9 @@ static int fmt_supported(VkFormat f, VkFlags need) { VkFormatProperties p; vkGet
 /* NVN texture format -> Vulkan. *expand = 1 + component kind when a 3-component format is stored with 4; *decode = 1 when the texels are decoded to RGBA8 on the CPU,
  * 2 when BC blocks are decoded to RGBA8 on the GPU (g_no_bc). */
 static VkFormat tex_vkfmt(int nf, int *expand, int *decode) {
-    static int d24 = -1, d24s8, astc;
-    if (d24 < 0) { d24 = fmt_supported(VK_FORMAT_X8_D24_UNORM_PACK32, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT); d24s8 = fmt_supported(VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT); astc = D.f2.features.textureCompressionASTC_LDR != 0 && !getenv("SSBU_VK_NO_ASTC");
+    static int d24 = -1, d24s8, astc, bgr565;
+    if (d24 < 0) { bgr565 = fmt_supported(VK_FORMAT_B5G6R5_UNORM_PACK16, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT);
+        d24 = fmt_supported(VK_FORMAT_X8_D24_UNORM_PACK32, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT); d24s8 = fmt_supported(VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT); astc = D.f2.features.textureCompressionASTC_LDR != 0 && !getenv("SSBU_VK_NO_ASTC");
         if (getenv("SSBU_VK_TEST") && (atoi(getenv("SSBU_VK_TEST")) & 8)) { d24 = d24s8 = 0; printf("nvn_vk: TEST (SSBU_VK_TEST bit 8): 24-bit depth formats not used: D32_SFLOAT / D32_SFLOAT_S8 as on a GPU without them\n"); } }      /* session 14: the missing stage pieces on NVIDIA only */
     *expand = 0; *decode = 0;
     if ((nf >= 0x01 && nf <= 0x30) || (nf >= 0x6D && nf <= 0x78)) {
@@ -566,14 +571,14 @@ static VkFormat tex_vkfmt(int nf, int *expand, int *decode) {
     switch (nf) {
     case 0x31: return VK_FORMAT_S8_UINT; case 0x32: return VK_FORMAT_D16_UNORM; case 0x33: return d24 ? VK_FORMAT_X8_D24_UNORM_PACK32 : VK_FORMAT_D32_SFLOAT; case 0x34: return VK_FORMAT_D32_SFLOAT;
     case 0x35: return d24s8 ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_D32_SFLOAT_S8_UINT; case 0x36: return VK_FORMAT_D32_SFLOAT_S8_UINT;
-    case 0x37: case 0x38: return VK_FORMAT_R8G8B8A8_SRGB; case 0x39: return VK_FORMAT_R4G4B4A4_UNORM_PACK16; case 0x3A: case 0x3B: return VK_FORMAT_R5G5B5A1_UNORM_PACK16;
-    case 0x3C: return VK_FORMAT_R5G6B5_UNORM_PACK16; case 0x3D: return VK_FORMAT_A2B10G10R10_UNORM_PACK32; case 0x3E: return VK_FORMAT_A2B10G10R10_UINT_PACK32;
+    case 0x37: case 0x38: return VK_FORMAT_R8G8B8A8_SRGB; case 0x39: return VK_FORMAT_R4G4B4A4_UNORM_PACK16; case 0x3A: case 0x3B: return VK_FORMAT_A1R5G5B5_UNORM_PACK16;      /* (red in the lowest bits: vt_view turns the channels round) */
+    case 0x3C: return bgr565 ? VK_FORMAT_B5G6R5_UNORM_PACK16 : VK_FORMAT_R5G6B5_UNORM_PACK16; case 0x3D: return VK_FORMAT_A2B10G10R10_UNORM_PACK32; case 0x3E: return VK_FORMAT_A2B10G10R10_UINT_PACK32;
     case 0x3F: return VK_FORMAT_B10G11R11_UFLOAT_PACK32; case 0x40: return VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
     case 0x41: return VK_FORMAT_BC1_RGB_UNORM_BLOCK; case 0x42: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK; case 0x43: return VK_FORMAT_BC2_UNORM_BLOCK; case 0x44: return VK_FORMAT_BC3_UNORM_BLOCK;
     case 0x45: return VK_FORMAT_BC1_RGB_SRGB_BLOCK; case 0x46: return VK_FORMAT_BC1_RGBA_SRGB_BLOCK; case 0x47: return VK_FORMAT_BC2_SRGB_BLOCK; case 0x48: return VK_FORMAT_BC3_SRGB_BLOCK;
     case 0x49: return VK_FORMAT_BC4_UNORM_BLOCK; case 0x4A: return VK_FORMAT_BC4_SNORM_BLOCK; case 0x4B: return VK_FORMAT_BC5_UNORM_BLOCK; case 0x4C: return VK_FORMAT_BC5_SNORM_BLOCK;
     case 0x4D: return VK_FORMAT_BC7_UNORM_BLOCK; case 0x4E: return VK_FORMAT_BC7_SRGB_BLOCK; case 0x4F: return VK_FORMAT_BC6H_SFLOAT_BLOCK; case 0x50: return VK_FORMAT_BC6H_UFLOAT_BLOCK;
-    case 0x95: return VK_FORMAT_B5G6R5_UNORM_PACK16; case 0x99: case 0x9A: return VK_FORMAT_B8G8R8A8_UNORM; case 0x9B: case 0x9C: return VK_FORMAT_B8G8R8A8_SRGB;
+    case 0x95: return VK_FORMAT_R5G6B5_UNORM_PACK16; case 0x99: case 0x9A: return VK_FORMAT_B8G8R8A8_UNORM; case 0x9B: case 0x9C: return VK_FORMAT_B8G8R8A8_SRGB;
     }
     return VK_FORMAT_UNDEFINED;
 }
@@ -971,15 +976,19 @@ static void texdump(const Tex *t, const int *r, const void *data, int64_t row_st
 /* keyunity.c: button icons that are a picture each (decoded here, so they pass through vt_put): kept in mind, and read from the
  * game's memory again when the player's device changes. */
 int keyicon_make(uint8_t *px, int w, int h, int keys);
+int keydisc_make(uint8_t *px, int w, int h, int keys);
+int keyletter_make(uint8_t *px, int w, int h, int keys);
 int nnpad_glyph_style(void);
 static Tex *g_icon[96];
 static int g_icons;
 static const void *icon_look(Tex *t, int w, int h, const void *data, size_t size) {
     static uint8_t *own; static size_t cap;
-    if (w != h || w < 28 || w > 128 || size < (size_t)w * (size_t)h * 4 || t->b.packaged) return data;
+    if (w < 28 || w > 160 || h < 28 || h > 160 || size < (size_t)w * (size_t)h * 4 || t->b.packaged) return data;
     if (size > cap) { free(own); own = malloc(cap = size); if (!own) { cap = 0; return data; } }
     memcpy(own, data, size);
-    int k = keyicon_make(own, w, h, nnpad_glyph_style() == 2), i = 0;
+    int keys = nnpad_glyph_style() == 2, k = keyicon_make(own, w, h, keys), i = 0;
+    if (!k) k = keydisc_make(own, w, h, keys);
+    if (!k) k = keyletter_make(own, w, h, keys);
     if (!k) return data;
     while (i < g_icons && g_icon[i] != t && !g_icon[i]->dead) i++;
     if (i < (int)(sizeof g_icon / sizeof g_icon[0])) { g_icon[i] = t; if (i == g_icons) g_icons++; }
@@ -1458,7 +1467,11 @@ static VkImageView vt_view(VTex *vt, const EView *e, int dim, int attach) {
         ci.viewType = k_vtype[dim];
         ci.subresourceRange.aspectMask = vt->aspect == VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : (vt->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) && (e->dsmode == 1 || vt->aspect == VK_IMAGE_ASPECT_STENCIL_BIT) ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
         ci.subresourceRange.baseMipLevel = (uint32_t)e->lvl0; ci.subresourceRange.levelCount = (uint32_t)e->nlvl; ci.subresourceRange.baseArrayLayer = (uint32_t)(vt->is3d ? 0 : e->lay0); ci.subresourceRange.layerCount = (uint32_t)(vt->is3d ? 1 : lay);
-        ci.components.r = sw[e->swz[0] < 6 ? e->swz[0] : 0]; ci.components.g = sw[e->swz[1] < 6 ? e->swz[1] : 0]; ci.components.b = sw[e->swz[2] < 6 ? e->swz[2] : 0]; ci.components.a = sw[e->swz[3] < 6 ? e->swz[3] : 0];
+        static const uint8_t k_rgba4[6] = {0, 1, 5, 4, 3, 2}, k_rgb5[6] = {0, 1, 4, 3, 2, 5}, k_as_is[6] = {0, 1, 2, 3, 4, 5};      /* formats with red in the lowest bits, which every GPU has only the other way round */
+        const uint8_t *o = ci.format == VK_FORMAT_R4G4B4A4_UNORM_PACK16 ? k_rgba4 : ci.format == VK_FORMAT_A1R5G5B5_UNORM_PACK16 || (e->format == 0x3C && ci.format == VK_FORMAT_R5G6B5_UNORM_PACK16) ? k_rgb5 : k_as_is;
+#define SWZ(i) sw[e->swz[i] < 6 ? o[e->swz[i]] : 0]
+        ci.components.r = SWZ(0); ci.components.g = SWZ(1); ci.components.b = SWZ(2); ci.components.a = SWZ(3);
+#undef SWZ
     }
     VkResult r = vkCreateImageView(V.device, &ci, NULL, &n->view);
     if (r != VK_SUCCESS) vkd_fail("vkCreateImageView (type %d, format %d of image format %d, levels %d+%d, layers %d+%d of %d, attach %d): %s", (int)ci.viewType, (int)ci.format, (int)vt->fmt, e->lvl0, e->nlvl, e->lay0, e->nlay, vt->layers, attach, vk_result_name(r));
@@ -3741,7 +3754,8 @@ static int draw_prepare(unsigned prim) {
         VkVertexInputBindingDescription2EXT bd[17];
         VkVertexInputAttributeDescription2EXT ad[16];
         VkBuffer vb[17];
-        VkDeviceSize vo[17];
+        VkDeviceSize vo[17], vz[17];               /* vz: a vertex past the range the game bound reads as 0, as on the console, not as what lies behind it in the ring
+                                                    * (3D World draws light volumes of 18 corners from ranges of 6: the rest was now and then a triangle across the screen, until the ring wrapped) */
         uint32_t nb = 0, na = 0, bmap[32], need_const = 0;
         memset(bmap, 0xff, sizeof bmap);
         for (int i = 0; i < 16; i++) {
@@ -3762,7 +3776,7 @@ static int draw_prepare(unsigned prim) {
                     memset(&bd[nb], 0, sizeof bd[nb]);
                     bd[nb].sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT; bd[nb].binding = nb; bd[nb].stride = R.vstream[stream].stride;
                     bd[nb].inputRate = R.vstream[stream].divisor ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX; bd[nb].divisor = R.vstream[stream].divisor ? R.vstream[stream].divisor : 1;
-                    vb[nb] = vbufs[stream]; vo[nb] = voff[stream]; nb++;
+                    vb[nb] = vbufs[stream]; vo[nb] = voff[stream]; vz[nb] = R.vbuf[stream].size; nb++;
                 }
                 ad[na].binding = bmap[stream]; ad[na].format = f; ad[na].offset = a >> 14; na++;
             } else if (vs->dep >> i & 1 || 1) {       /* not supplied: (0, 0, 0, 1), as OpenGL's current attribute value; integer inputs take the integer copy */
@@ -3774,15 +3788,16 @@ static int draw_prepare(unsigned prim) {
             memset(&bd[nb], 0, sizeof bd[nb]);
             bd[nb].sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT; bd[nb].binding = nb; bd[nb].stride = 0; bd[nb].inputRate = VK_VERTEX_INPUT_RATE_INSTANCE; bd[nb].divisor = 1;
             for (uint32_t i = 0; i < na; i++) if (ad[i].binding == 16) ad[i].binding = nb;
-            vb[nb] = R.zero; vo[nb] = 65536; nb++;
+            vb[nb] = R.zero; vo[nb] = 65536; vz[nb] = 32; nb++;
         }
         if (!D.has_vids) {                         /* MAC2 / V_novids: the layout is the pipeline's (vi_key); only the strides are given here */
             VkDeviceSize vst[17];
             for (uint32_t i = 0; i < nb; i++) vst[i] = bd[i].stride;
-            if (nb) vkCmdBindVertexBuffers2(R.cmd, 0, nb, vb, vo, NULL, vst);
+            if (nb) vkCmdBindVertexBuffers2(R.cmd, 0, nb, vb, vo, vz, vst);
         } else {
         vkCmdSetVertexInputEXT(R.cmd, nb, bd, na, ad);
-        if (nb) vkCmdBindVertexBuffers(R.cmd, 0, nb, vb, vo);
+        if (nb && vkCmdBindVertexBuffers2) vkCmdBindVertexBuffers2(R.cmd, 0, nb, vb, vo, vz, NULL);
+        else if (nb) vkCmdBindVertexBuffers(R.cmd, 0, nb, vb, vo);
         }
     }
     DPROF(4);
@@ -4004,7 +4019,7 @@ static int strip_note(Tex *t, const int *r, const void *data, int64_t row_stride
     return 1;
 }
 static void strips_sync(long long frame) {
-    if (!g_strips || frame % 15) return;
+    if ((!g_strips && !g_icons) || frame % 15) return;
     int style = nnpad_glyph_style() == 2 ? 2 : 0, serial = nnpad_kb_serial(), n = 0;
     if (style == g_strip_style && serial == g_strip_serial) return;
     g_strip_style = style; g_strip_serial = serial;

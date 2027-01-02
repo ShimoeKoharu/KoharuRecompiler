@@ -46,8 +46,8 @@ With a dump folder instead: `scripts/linux/install.sh "/path/to/your/dump"`. Pac
 
 ## Play
 
-From the application menu, or `./play.sh`. Saves are in `~/.local/share/tomodachi-recomp/userdata`; the output of the
-last start is in `~/.local/share/tomodachi-recomp/last_run.log` (attach it to a bug report).
+From the application menu, or `./play.sh`. Saves are in `~/.local/share/koharu/<Game>/userdata`; the output of the
+last start is in `~/.local/share/koharu/<Game>/last_run.log` (attach it to a bug report).
 
 The controls and settings are the same as on Windows (README.md, "Controls"): any controller SDL knows, keyboard and
 mouse; PC Settings in the game's own menu.

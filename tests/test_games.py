@@ -19,7 +19,7 @@ class Games(unittest.TestCase):
     def test_tomodachi_life_keeps_its_folders(self):
         g = games.get('tomodachi')
         self.assertEqual(g.build_dir(True), os.path.join(REPO, 'build-linux'))
-        self.assertTrue(g.data_dir().endswith('/tomodachi-recomp'))
+        self.assertTrue(g.old_data().endswith('/tomodachi-recomp'))
         self.assertEqual(g.app_id(), 'tomodachi-recomp')
 
     def test_no_two_games_share_anything(self):

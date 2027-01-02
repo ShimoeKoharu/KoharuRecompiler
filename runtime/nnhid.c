@@ -590,19 +590,40 @@ static int test_keys(int vk) {
     return 0;
 }
 /* Player 1 gets the test scripts (SSBU_PRESS / SSBU_SCRIPT / SSBU_SEQ); the keyboard's player gets the real keys. */
+/* Super Mario RPG: Esc is the menu (+), and "Back" (B) while the game shows that button, as a PC player expects; decided when the key goes down, so that one
+ * press is one button. Only while Esc is the menu's key. Returns the target Esc is now, -1 = the one it is bound to. */
+static int real_key(int vk) { return (keyboard_ours() && (GetAsyncKeyState(vk) & 0x8000)) || test_keys(vk) || (g_test_vk && vk == g_test_vk); }
+static int esc_goes(void) {
+    static int held, to = -1;
+    int keyunity_back_shown(void);
+    if (g_main.text_size != 0x2323df8) return -1;
+    const int down = real_key(VK_ESCAPE);
+    if (down && !held) { to = -1; for (int k = 0; k < 3; k++) if (nnpad_kb_vk_at(10, k) == VK_ESCAPE && keyunity_back_shown()) to = 1; }
+    held = down;
+    return down ? to : -1;
+}
+static int mouse_test(float *x, float *y, int *b, int *wheel);
+static int test_click(int vk) {                    /* TOMO_MOUSE_TEST's buttons, for the games where a mouse button is a key like any other */
+    float x, y; int b = 0, wheel;
+    return (vk == VK_LBUTTON || vk == VK_RBUTTON) && g_main.text_size != 0x25ce6a0 && g_main.text_size != 0x256d250 && mouse_test(&x, &y, &b, &wheel) > 0 && (b & (vk == VK_LBUTTON ? 1 : 2));
+}
 static int key_for(uint32_t id, int vk, int kbidx) {         /* vk = the fixed key of the test scripts; kbidx = which configurable binding (controllers.ini) the real keyboard uses */
     int down = 0;
     if (id == 0) down = scripted(vk) || script_key(vk) || seq_key(vk);
     /* U1 (menu.cpp): while the settings menu is open the real keyboard is its own */
     if (!down && (int)id == g_keyboard_player && !input_held()) {
+        const int esc = esc_goes();
+        if (esc == kbidx) down = 1;
         for (int k = 0; k < 3 && !down; k++) {                     /* any of the target's keys (controllers.ini "A = ENTER, SPACE") */
             int real = sdl_on() ? nnpad_kb_vk_at(kbidx, k) : k ? 0 : vk;
+            if (esc >= 0 && real == VK_ESCAPE) continue;
 #ifdef _WIN32
             if ((real == VK_LBUTTON || real == VK_RBUTTON) && GetSystemMetrics(SM_SWAPBUTTON)) real ^= 3;      /* (the state is of the button under the finger, a binding is what it does) */
 #endif
             down = real && keyboard_ours() && (GetAsyncKeyState(real) & 0x8000) != 0;
-            if (!down && test_keys(real)) down = 1;
+            if (!down && (test_keys(real) || test_click(real))) down = 1;
             if (!down && g_test_vk && real == g_test_vk) down = 1;  /* U1 test only (nnhid_test_key) */
+            if (real == VK_LBUTTON) { int mousetouch_takes_left(int down); if (mousetouch_takes_left(down)) down = 0; }      /* (a finger on a menu) */
         }
     }
     return down;
@@ -783,6 +804,16 @@ static int mouse_test(float *x, float *y, int *b, int *wheel) {
     }
     return in;
 }
+int nnhid_test_wheel(void) { float x, y; int b, wheel = 0; static long long at = -1; if (mouse_test(&x, &y, &b, &wheel) < 0 || !wheel || at == g_seq_polls) return 0; at = g_seq_polls; return wheel; }      /* (TOMO_MOUSE_TEST's U and D) */
+/* The mouse as a finger on the menus (mousetouch.c, from the game's own thread, once a control and frame): in 1280x720 and whether
+ * the left button is down. 0 = not over the picture, not ours, or a stick or key moved the selection since it last moved. */
+int nnhid_finger(float xy[2], int *down) {
+    float x = 0, y = 0; int b = 0, wheel = 0, in = mouse_test(&x, &y, &b, &wheel);
+    if (in < 0) in = !scripted_run() && !input_held() && display_mouse(&x, &y, &b);
+    if (!in) return 0;
+    xy[0] = x; xy[1] = y; *down = b & 1;
+    return 1;
+}
 /* While the mouse moves (and half a second after) the left stick gets a small push twice a second, its sign flipping at each
  * push: the game hides its hand 2-3 s after the last stick input, and a position put in by tomo.c is not one. The hand itself
  * stays on the mouse (tomo.c puts the position in before every update). The push was every poll with the sign flipping every
@@ -792,6 +823,7 @@ static volatile LONG g_tap_a, g_hold_a;            /* tomo.c (the island: a clic
 void nnhid_tap_a(void) { InterlockedExchange(&g_tap_a, 1); }
 void nnhid_hold_a(int on) { InterlockedExchange(&g_hold_a, on); }
 static void mouse_poll(uint64_t *buttons, int *lx, int *ly, int *rx, int *ry) {
+    if (g_main.text_size != 0x25ce6a0 && g_main.text_size != 0x256d250) return;      /* (this is the hand of Tomodachi Life; the other games: mousetouch.c) */
     static float px = -1e9f, py = -1e9f;
     static int nudge, zoom, zoom_dir, flick, flick_dir, tap;
     int tomo_island(void), island = tomo_island();      /* the island: the left button drags and clicks there (tomo.c isle_mouse), the middle one turns it (and the Mii in the editor) */
@@ -968,7 +1000,12 @@ static void fill_pad(uint64_t out, uint32_t id, int kind) {
         }
         t_merge = 0;
     }
-    if (id == 0 && !t_merge) mouse_poll(&buttons, &lx, &ly, &rx, &ry);
+    if (id == 0 && !t_merge) { void mousetouch_frame(void); int mousetouch_steps(void); int mousetouch_keys(void); mousetouch_frame();
+        static const uint64_t kb[14] = {1ull << BTN_A, 1ull << BTN_B, 1ull << BTN_X, 1ull << BTN_Y, 1ull << BTN_L, 1ull << BTN_R, 1ull << BTN_ZL, 1ull << BTN_ZR, 1ull << BTN_PLUS, 1ull << BTN_MINUS, 1ull << BTN_UP, 1ull << BTN_DOWN, 1ull << BTN_LEFT, 1ull << BTN_RIGHT};
+        const int mk = mousetouch_keys(); for (int i = 0; i < 14; i++) if (mk >> i & 1) buttons |= kb[i];      /* (a click on a hint of a menu) */
+        const int st = mousetouch_steps();
+        if (st) buttons |= st & 1 ? 1ull << BTN_UP : st & 2 ? 1ull << BTN_DOWN : st & 4 ? 1ull << BTN_LEFT : st & 8 ? 1ull << BTN_RIGHT : 1ull << BTN_A;
+        mouse_poll(&buttons, &lx, &ly, &rx, &ry); }
     if (id == 0) record_or_replay(&buttons, &lx, &ly, &rx, &ry);
     if (id == 0 && r1_on()) r1_pad(&buttons, &lx, &ly, &rx, &ry);
     if (id == 1 && r1_on()) { void r1_pad_id(int id, uint64_t *b, int *lx, int *ly, int *rx, int *ry); r1_pad_id(1, &buttons, &lx, &ly, &rx, &ry); }      /* R3: port 2 in an online rollback match */

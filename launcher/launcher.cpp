@@ -6,7 +6,7 @@
  *   PLAY       starts the game the way scripts\play.ps1 does (a copy of the exe, the same environment, the log in
  *              build\work\play_<date>.log), hides itself while it runs and says how it ended;
  *   GAME       the game's files: a folder holding exefs\main.elf and romfs\ (build\dump unless another is chosen);
- *   SETTINGS   the options of build\config\graphics.ini that the port reads, written when changed (comments and other
+ *   SETTINGS   the options of %APPDATA%\koharu\graphics.ini that the port reads, written when changed (comments and other
  *              keys are kept);
  *   SAVE DATA  backups of build\userdata into build\saves, restore (the current save is backed up first), importing a
  *              save from a folder (a console dump: Map.sav, Mii.sav, Player.sav), importing a Mii from a .ltd file
@@ -53,6 +53,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -70,6 +71,69 @@ namespace {
 /* ------------------------------------------------------------------ paths */
 fs::path g_self, g_work, g_build, g_repo, g_ini, g_pads_ini, g_launcher_ini, g_userdata, g_saves, g_cache, g_exe, g_play_exe;
 
+/* The player's own folder, as scripts/games.py has it (home(), data_dir(), adopt()): %APPDATA%\koharu with PC Settings for every
+ * game, and in it this game's folder. Saves and settings of versions up to 1.1.0-beta.5 (in the build folder) are brought over;
+ * nothing that is there already is replaced. */
+bool bring(const fs::path& from, const fs::path& to) {       // whole or not at all; from another drive a copy, the old one stays as <name>-old
+    std::error_code e;
+    if (!fs::exists(from, e) || fs::exists(to, e)) return true;
+    fs::rename(from, to, e);
+    if (!e) return true;
+    fs::path part = to;
+    part += ".part";
+    fs::remove_all(part, e);
+    fs::copy(from, part, fs::copy_options::recursive, e);
+    if (e) return false;
+    fs::rename(part, to, e);
+    if (e) return false;
+    fs::path kept = from;
+    kept += "-old";
+    fs::rename(from, kept, e);
+    return true;
+}
+/* The settings only Tomodachi Life has are taken from its own file: in another game's they are just the default (games.py keep_own). */
+void keep_own(const fs::path& ini, const fs::path& own) {
+    auto lines = [](const fs::path& p) {
+        std::vector<std::string> v;
+        std::ifstream f(p, std::ios::binary);
+        for (std::string l; std::getline(f, l);) v.push_back(l);
+        return v;
+    };
+    auto key = [](const std::string& l) { std::string k = l.substr(0, l.find('=')); while (!k.empty() && k.back() == ' ') k.pop_back(); return k; };
+    std::vector<std::string> out = lines(ini), mine = lines(own);
+    for (const char* k : {"mouse", "fast_menus", "frame_rate"})
+        for (const std::string& m : mine) if (key(m) == k) {
+            bool there = false;
+            for (std::string& l : out) if (key(l) == k) { l = m; there = true; }
+            if (!there) out.push_back(m);
+        }
+    std::ofstream f(ini, std::ios::binary);
+    for (const std::string& l : out) f << l << '\n';
+}
+void own_folder() {
+    wchar_t v[MAX_PATH] = L"";
+    std::error_code e;
+    DWORD n = GetEnvironmentVariableW(L"KOHARU_HOME", v, MAX_PATH);
+    fs::path home = n && n < MAX_PATH ? fs::path(v) : fs::path();
+    if (home.empty()) { n = GetEnvironmentVariableW(L"APPDATA", v, MAX_PATH); home = (n && n < MAX_PATH ? fs::path(v) : g_build) / "koharu"; }
+    const fs::path data = home / "Tomodachi Life";
+    fs::create_directories(data, e);
+    g_ini = home / "graphics.ini";
+    g_pads_ini = data / "controllers.ini";
+    g_userdata = bring(g_build / "userdata", data / "userdata") ? data / "userdata" : g_build / "userdata";
+    g_saves = bring(g_build / "saves", data / "saves") ? data / "saves" : g_build / "saves";
+    fs::path newest;                                        // the settings changed last, of every game, become everyone's
+    fs::file_time_type at{};
+    for (const char* g : {"", "-miitopia", "-smrpg", "-sm3dw"}) {
+        fs::path p = g_build;
+        p += g;
+        p = p / "config" / "graphics.ini";
+        const auto t = fs::last_write_time(p, e);
+        if (!e && (newest.empty() || t > at)) { newest = p; at = t; }
+    }
+    if (!newest.empty() && fs::copy_file(newest, g_ini, fs::copy_options::skip_existing, e)) keep_own(g_ini, g_build / "config" / "graphics.ini");
+    fs::copy_file(g_build / "config" / "controllers.ini", g_pads_ini, fs::copy_options::skip_existing, e);
+}
 void paths_init() {
     wchar_t p[MAX_PATH];
     GetModuleFileNameW(nullptr, p, MAX_PATH);
@@ -77,11 +141,8 @@ void paths_init() {
     g_work = g_self.parent_path();                      // build\work
     g_build = g_work.parent_path();
     g_repo = g_build.parent_path();
-    g_ini = g_build / "config" / "graphics.ini";
-    g_pads_ini = g_build / "config" / "controllers.ini";
     g_launcher_ini = g_build / "config" / "launcher.ini";
-    g_userdata = g_build / "userdata";
-    g_saves = g_build / "saves";
+    own_folder();
     g_cache = g_build / "cache" / "shaders";
     g_exe = g_work / "tomodachi_native.exe";
     g_play_exe = g_work / "tomodachi_play.exe";
@@ -1405,6 +1466,10 @@ private:
         if (!CopyFileW(g_exe.wstring().c_str(), g_play_exe.wstring().c_str(), FALSE) && !is_file(g_play_exe)) { launch_error_ = "could not copy the game's exe"; return; }
         // the environment of scripts\play.ps1
         SetEnvironmentVariableW(L"SSBU_ROMFS", (game_dir_ / "romfs").wstring().c_str());
+        SetEnvironmentVariableW(L"SSBU_USERDATA", g_userdata.wstring().c_str());
+        SetEnvironmentVariableW(L"SSBU_GRAPHICS_CONFIG", g_ini.wstring().c_str());
+        SetEnvironmentVariableW(L"SSBU_CONFIG", g_pads_ini.wstring().c_str());
+        SetEnvironmentVariableW(L"KOHARU_SHOTS", (g_pads_ini.parent_path() / "screenshots").wstring().c_str());
         SetEnvironmentVariableA("SSBU_ERROR_DIALOG", "0");
         SetEnvironmentVariableA("SSBU_OS_CONSOLE_CORES", "1");
         SetEnvironmentVariableA("SSBU_KEYBOARD_PLAYER", "1");
@@ -1533,7 +1598,7 @@ private:
             if (screen_ == Screen::kSettings) detail = "Saved to graphics.ini as you change it. The game reads it when it starts.";
             if (screen_ == Screen::kSaves) {
                 if (line.empty()) line = save_size_ ? "Your island, saved " + save_when_ + "." : "No save yet: the game starts a new island.";
-                detail = "Backups go to build\\saves. Restoring or importing backs up your current save first.";
+                detail = "Restoring or importing backs up your current save first.";
             }
             if (screen_ == Screen::kControls) {
                 if (line.empty()) line = pad_name_.empty() ? "Plug in a controller at any time." : "Controller ready.";

@@ -43,7 +43,8 @@ static void result_unhandled(Ctx *c) {
 static void err_show_variant(Ctx *c) { printf("nn::err::ShowError (variant), caller 0x%llx\n", (unsigned long long)c->x[30] - 4); }
 
 /* ---- nn::hid */
-static void hid_touch_one(Ctx *c) { memset((void *)(uintptr_t)A0, 0, 0x38); }        /* TouchScreenState<1>: no touch (docked) */
+void mousetouch_screen(uint64_t out, int n);             /* mousetouch.c: the mouse is the finger */
+static void hid_touch_one(Ctx *c) { mousetouch_screen(A0, 1); }
 
 /* ---- nn::audio */
 static void audio_device_list(Ctx *c) {                  /* (AudioDeviceName *out, int count) -> count written; a name is 256 bytes */
@@ -120,9 +121,9 @@ static const ImportDef more_imports[] = {
 /* ---- Unity games (Super Mario RPG). What is pure library code is lifted from their own sdk file (sdklift_roots.txt); threads, files and
  * stdio are in os_threads.c, nnfs.c, nnlibc2.c and clib.c. */
 void os_init_event(uint64_t key, int autoclear);         /* os_threads.c */
-static void touch_all(Ctx *c, int n, int list) {         /* TouchScreenState<n>: time, count, n touches of 40 bytes: no touch (docked) */
+static void touch_all(Ctx *c, int n, int list) {         /* TouchScreenState<n>: time, count, n touches of 40 bytes */
     if (list && (int)A1 < 1) { RET(0); return; }
-    memset((void *)(uintptr_t)A0, 0, 16 + 40 * (size_t)n);
+    mousetouch_screen(A0, n);
     if (list) RET(1);
 }
 #define TOUCH(X) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15)
@@ -221,7 +222,7 @@ extern const int unity_os_count, unity_fs_count;
 static void fill(const ImportDef *d, int n) { for (int i = 0; i < n; i++) if (!import_lookup(d[i].name)) register_imports(&d[i], 1); }
 
 void register_more_imports(void) {
-    { void keyunity_install(void); keyunity_install(); }
+    { void keyunity_install(void); keyunity_install(); void mousetouch_install(void); mousetouch_install(); }
     for (size_t i = 0; i < sizeof more_imports / sizeof more_imports[0]; i++)
         if (!import_lookup(more_imports[i].name)) register_imports(&more_imports[i], 1);
     /* C and C++ library functions nobody implements here: the game's own sdk has them (sdklift_rt.c connects only nn:: names by itself) */

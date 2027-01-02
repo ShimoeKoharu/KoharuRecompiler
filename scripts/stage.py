@@ -10,7 +10,7 @@ import shutil
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(REPO, 'build', 'work')
 PLAN = [('runtime', ''), ('tools/lifter', ''), ('tools/nro', 'ro_study'), ('tools/audit', 'tools_audit'), ('fighter_sdk', 'fighter_sdk'),
-        ('third_party/fidelityfx', 'ffx')]
+        ('third_party/fidelityfx', 'ffx'), ('third_party/stb', 'stb')]
 
 
 def copy_tree(src, dst):

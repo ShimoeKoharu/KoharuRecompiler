@@ -323,7 +323,7 @@ def install(rel, say=print, folder=FOLDER, windows=not LINUX):
 # ------------------------------------------------------------------------------------------------------ without the window
 def notice(rel):
     """Linux: what play.sh's daily look leaves for the person playing."""
-    path = os.path.join(games.get(games.DEFAULT).data_dir(), 'update_available')
+    path = os.path.join(games.home(), 'update_available')
     if not rel:
         if os.path.exists(path):
             os.remove(path)
@@ -341,7 +341,7 @@ def main():
     ap.add_argument('--daily', action='store_true', help='the same in the background, at most once a day')
     a = ap.parse_args()
     if a.daily:
-        stamp = os.path.join(games.get(games.DEFAULT).data_dir(), 'update_checked')
+        stamp = os.path.join(games.home(), 'update_checked')
         if os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < 86400:
             return 0
         os.makedirs(os.path.dirname(stamp), exist_ok=True)

@@ -32,6 +32,8 @@ typedef struct {
 } MenuDraw;
 int  menu_frame(int width, int height, MenuDraw *out);      /* 1 = something to draw this frame (out filled, valid until the next call) */
 const unsigned char *menu_font_rgba(int *w, int *h);         /* the font atlas, after the first menu_frame that returned 1 */
+void menu_linear(int on);                                    /* nvn_vk_menu.c: the window's picture is an sRGB one, so the drawing blends in linear light */
+int  menu_font_changed(int r[4]);                            /* 1 = the part x y w h of the atlas changed since the last call (a screenshot's small copy) */
 int  menu_shot_wanted(char *path, int n);                    /* SSBU_MENU_TEST: 1 = read the swapchain image back after drawing this frame, into path */
 void menu_shot_done(const char *path, int w, int h, int ok); /* the BMP was written (or not) */
 

@@ -17,7 +17,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-from modlib import LINUX, ModError, build_dir, murmur3  # noqa: E402
+import games  # noqa: E402
+from modlib import LINUX, ModError, murmur3  # noqa: E402
 
 ZSTD = b'\x28\xb5\x2f\xfd'
 MAX_FILE = 12 << 20
@@ -105,10 +106,7 @@ def text(s, size):
 
 
 def userdata():
-    if LINUX:
-        data = os.environ.get('XDG_DATA_HOME') or os.path.join(os.path.expanduser('~'), '.local', 'share')
-        return os.path.join(data, 'tomodachi-recomp', 'userdata')
-    return os.path.join(build_dir(), 'userdata')
+    return games.get(games.DEFAULT).userdata()
 
 
 def game_running():

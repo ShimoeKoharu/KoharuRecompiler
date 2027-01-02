@@ -11,8 +11,8 @@
  * All the images are RGBA8 UNORM and stay in the GENERAL layout: the picture is worked on as it is stored (gamma coded, what
  * FSR 1 wants), and copied, not blitted, to the window's image, so an sRGB swapchain converts nothing. */
 typedef struct { VkImage img; VMem mem; VkImageView view; VkFormat fmt; int w, h; } PImg;
-enum { PP_SCALE, PP_EASU, PP_RCAS, PP_LUMA, PP_FLOW, PP_MEDIAN, PP_REFINE, PP_SYNTH, PP_N };
-#define PP_SETS 256                                     /* given out in turn: about 15 a frame, so one is used again after 16 frames (NSLOT submissions are waited for long before) */
+enum { PP_SCALE, PP_EASU, PP_RCAS, PP_QUARTER, PP_HALF, PP_FLOW, PP_STEP, PP_MEDIAN, PP_REFINE, PP_JUDGE, PP_SYNTH, PP_N };
+#define PP_SETS 512                                     /* given out in turn: about 25 a frame, so one is used again after 20 frames (NSLOT submissions are waited for long before) */
 #define FG_RING 4
 #define FG_CMDS 4
 static struct {
@@ -22,8 +22,8 @@ static struct {
     PImg in, mid, out;
 } PP;
 static struct {
-    struct { PImg pic, luma, flow; double t; int gap; } ring[FG_RING];      /* t: when the picture is due, seconds; gap: the game stood still before it */
-    PImg raw, med;                                      /* the vectors before the median, and after it (one per 16x16; ring.flow: refined, one per 8x8) */
+    struct { PImg pic, small[3], flow; double t; int gap; } ring[FG_RING];      /* t: when the picture is due, seconds; gap: the game stood still before it */
+    PImg raw[3], med[3], fine;                          /* ring.small: the picture at 1/4, 1/8 and 1/16; the vectors found in each, before the median and after it; fine: one per 8x8 from the whole pictures, ring.flow: judged */
     int64_t n;                                          /* pictures taken so far; the newest is ring[(n - 1) % FG_RING] */
     int have, srgb;                                     /* how many of them follow one another */
     double period, arrived, shown_c;
@@ -88,74 +88,114 @@ static const char k_rcas[] =
 "  vec3 lb = max(-lo, hi); float lobe = clamp(max(lb.r, max(lb.g, lb.b)), -0.1875, 0.0) * pc.a.x;\n"
 "  vec3 c = clamp((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0), 0.0, 1.0);\n"
 "  imageStore(dst, g, vec4(pc.b.x > 0.5 ? c.bgr : c, 1.0)); }\n";
-static const char k_luma[] =                            /* quarter size: the mean brightness of 4x4 pixels */
+/* ---- how things moved from one picture to the next: from a small copy of both to a large one, so that a fast walk past a
+ * house (100 pixels and more in a picture) is found as surely as a slow one. All positions are those half-way between the two. */
+static const char k_quarter[] =                         /* quarter size: the mean colour of 4x4 pixels */
 "layout(binding = 0) uniform sampler2D src;\n"
-"layout(binding = 3, r16f) uniform writeonly image2D dst;\n"
+"layout(binding = 3, rgba8) uniform writeonly image2D dst;\n"
 "void main() { ivec2 g = ivec2(gl_GlobalInvocationID.xy); if (any(greaterThanEqual(g, imageSize(dst)))) return;\n"
-"  vec2 px = 1.0 / vec2(textureSize(src, 0)); float s = 0.0;\n"
-"  for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) s += dot(textureLod(src, (vec2(g * 4 + ivec2(x, y) * 2) + 1.0) * px, 0.0).rgb, vec3(0.299, 0.587, 0.114));\n"
-"  imageStore(dst, g, vec4(s * 0.25)); }\n";
-static const char k_flow[] =                            /* one vector per 16x16 pixels, searched within 32 pixels */
+"  vec2 px = 1.0 / vec2(textureSize(src, 0)); vec3 s = vec3(0.0);\n"
+"  for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) s += textureLod(src, (vec2(g * 4 + ivec2(x, y) * 2) + 1.0) * px, 0.0).rgb;\n"
+"  imageStore(dst, g, vec4(s * 0.25, 1.0)); }\n";
+static const char k_half[] =
+"layout(binding = 0) uniform sampler2D src;\n"
+"layout(binding = 3, rgba8) uniform writeonly image2D dst;\n"
+"void main() { ivec2 g = ivec2(gl_GlobalInvocationID.xy); if (any(greaterThanEqual(g, imageSize(dst)))) return;\n"
+"  imageStore(dst, g, textureLod(src, (vec2(g * 2) + 1.0) / vec2(textureSize(src, 0)), 0.0)); }\n";
+static const char k_flow[] =                            /* 1/16 size: one vector per 32x32 pixels, every one of up to 192 x 128 pixels tried */
 "layout(binding = 0) uniform sampler2D la;\n"
 "layout(binding = 1) uniform sampler2D lb;\n"
 "layout(binding = 3, rgba16f) uniform writeonly image2D dst;\n"
+"const vec3 W = vec3(0.35, 0.45, 0.2);\n"
 "void main() { ivec2 g = ivec2(gl_GlobalInvocationID.xy); if (any(greaterThanEqual(g, imageSize(dst)))) return;\n"
-"  ivec2 lm = textureSize(la, 0) - 1, c = g * 4 + 2, bv = ivec2(0); float pa[64], best = 1e9;\n"
-"  for (int i = 0; i < 64; i++) pa[i] = texelFetch(la, clamp(c + ivec2(i % 8 - 4, i / 8 - 4), ivec2(0), lm), 0).r;\n"
-"  for (int dy = -8; dy <= 8; dy++) for (int dx = -8; dx <= 8; dx++) {\n"
-"    float sad = 0.12 * float(abs(dx) + abs(dy)) + (dx != 0 || dy != 0 ? 0.6 : 0.0);\n"      /* a vector must earn its length: a flat sky matches anywhere */
-"    for (int i = 0; i < 64; i++) sad += abs(pa[i] - texelFetch(lb, clamp(c + ivec2(i % 8 - 4 + dx, i / 8 - 4 + dy), ivec2(0), lm), 0).r);\n"
-"    if (sad < best) { best = sad; bv = ivec2(dx, dy); } }\n"
-"  imageStore(dst, g, vec4(vec2(bv) * 4.0, 0.0, 1.0)); }\n";
+"  vec2 D = vec2(textureSize(la, 0)), c = vec2(g * 2) + 1.0, bv = vec2(0.0); float best = 1e9;\n"
+"  for (int dy = -8; dy <= 8; dy++) for (int dx = -12; dx <= 12; dx++) { vec2 v = vec2(dx, dy);\n"
+"    float sad = 0.05 * length(v) + (dx != 0 || dy != 0 ? 0.1 : 0.0);\n"      /* a vector must earn its length: a flat sky matches anywhere */
+"    for (int i = 0; i < 36; i++) { vec2 q = c + vec2(i % 6, i / 6) - 2.5; sad += dot(abs(textureLod(la, (q - 0.5 * v) / D, 0.0).rgb - textureLod(lb, (q + 0.5 * v) / D, 0.0).rgb), W); }\n"
+"    if (sad < best) { best = sad; bv = v; } }\n"
+"  imageStore(dst, g, vec4(bv * 16.0, best / 36.0, 1.0)); }\n";
+/* a.x: how many pixels one of this size's stands for. One vector per 2x2 of them: the best of those found around it at half the size, and none, then steps of 1 and 1/2. */
+static const char k_step[] =
+"layout(binding = 0) uniform sampler2D la;\n"
+"layout(binding = 1) uniform sampler2D lb;\n"
+"layout(binding = 2) uniform sampler2D flow;\n"
+"layout(binding = 3, rgba16f) uniform writeonly image2D dst;\n"
+"vec2 c, D; const vec3 W = vec3(0.35, 0.45, 0.2);\n"
+"float sad(vec2 v) { float s = 0.03 * length(v);\n"
+"  for (int i = 0; i < 36; i++) { vec2 q = c + vec2(i % 6, i / 6) - 2.5; s += dot(abs(textureLod(la, (q - 0.5 * v) / D, 0.0).rgb - textureLod(lb, (q + 0.5 * v) / D, 0.0).rgb), W); }\n"
+"  return s; }\n"
+"void main() { ivec2 g = ivec2(gl_GlobalInvocationID.xy); if (any(greaterThanEqual(g, imageSize(dst)))) return;\n"
+"  D = vec2(textureSize(la, 0)); c = vec2(g * 2) + 1.0; ivec2 fl = textureSize(flow, 0) - 1, h = g / 2; vec2 bv = vec2(0.0); float best = sad(bv) - 0.1;\n"
+"  for (int i = 0; i < 9; i++) { vec2 v = texelFetch(flow, clamp(h + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), fl), 0).xy / pc.a.x; if (v != bv) { float s = sad(v); if (s < best) { best = s; bv = v; } } }\n"
+"  if (best > 0.15) for (float st = 1.0; st > 0.4; st *= 0.5) { vec2 m = bv;\n"
+"    for (int i = 0; i < 9; i++) if (i != 4) { vec2 v = m + st * vec2(i % 3 - 1, i / 3 - 1); float s = sad(v); if (s < best) { best = s; bv = v; } } }\n"
+"  imageStore(dst, g, vec4(bv * pc.a.x, best / 36.0, 1.0)); }\n";
 static const char k_median[] =
 "layout(binding = 0) uniform sampler2D src;\n"
 "layout(binding = 3, rgba16f) uniform writeonly image2D dst;\n"
-"float med(float v[9]) { for (int i = 0; i < 5; i++) for (int j = i + 1; j < 9; j++) if (v[j] < v[i]) { float t = v[i]; v[i] = v[j]; v[j] = t; } return v[4]; }\n"
-"void main() { ivec2 g = ivec2(gl_GlobalInvocationID.xy), d = imageSize(dst); if (any(greaterThanEqual(g, d))) return; float x[9], y[9];\n"
-"  for (int i = 0; i < 9; i++) { vec2 f = texelFetch(src, clamp(g + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), d - 1), 0).xy; x[i] = f.x; y[i] = f.y; }\n"
-"  imageStore(dst, g, vec4(med(x), med(y), 0.0, 1.0)); }\n";
-/* One vector per 8x8 pixels, to a quarter of a pixel, from the whole pictures: the best of the vectors found around it (and
- * none), then steps of 2, 1, 1/2 and 1/4. Measured half-way: the older picture half a vector back, the newer half a vector on. */
+"void main() { ivec2 g = ivec2(gl_GlobalInvocationID.xy), d = imageSize(dst); if (any(greaterThanEqual(g, d))) return; vec4 f[9]; float best = 1e9; int k = 4;\n"      /* the one of the nine nearest to all the others: never a vector nobody has */
+"  for (int i = 0; i < 9; i++) f[i] = texelFetch(src, clamp(g + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), d - 1), 0);\n"
+"  for (int i = 0; i < 9; i++) { float s = i == 4 ? -4.0 : 0.0; for (int j = 0; j < 9; j++) s += min(distance(f[i].xy, f[j].xy), 64.0); if (s < best) { best = s; k = i; } }\n"
+"  imageStore(dst, g, f[k]); }\n";
+/* One vector per 8x8 pixels, to a quarter of a pixel, from the whole pictures. z: how badly it fits (0..1, the mean difference). */
 static const char k_refine[] =
 "layout(binding = 0) uniform sampler2D fa;\n"
 "layout(binding = 1) uniform sampler2D fb;\n"
 "layout(binding = 2) uniform sampler2D flow;\n"
 "layout(binding = 3, rgba16f) uniform writeonly image2D dst;\n"
-"vec2 pos, D; const vec3 W = vec3(0.3, 0.6, 0.1);\n"
+"vec2 pos, D; const vec3 W = vec3(0.35, 0.45, 0.2);\n"
 "float sad(vec2 v) { float s = 0.0;\n"
 "  for (int y = -3; y <= 3; y++) for (int x = -3; x <= 3; x++) { vec2 q = pos + vec2(x, y) * 2.0;\n"
-"    s += abs(dot(textureLod(fa, (q - 0.5 * v) / D, 0.0).rgb - textureLod(fb, (q + 0.5 * v) / D, 0.0).rgb, W)); }\n"
-"  return s + 0.004 * (abs(v.x) + abs(v.y)); }\n"
+"    s += dot(abs(textureLod(fa, (q - 0.5 * v) / D, 0.0).rgb - textureLod(fb, (q + 0.5 * v) / D, 0.0).rgb), W); }\n"
+"  return s + 0.004 * length(v); }\n"
 "void main() { ivec2 g = ivec2(gl_GlobalInvocationID.xy); if (any(greaterThanEqual(g, imageSize(dst)))) return;\n"
-"  D = vec2(textureSize(fa, 0)); pos = vec2(g) * 8.0 + 4.0; ivec2 fl = textureSize(flow, 0) - 1, h = g / 2, o = (g & 1) * 2 - 1;\n"
+"  D = vec2(textureSize(fa, 0)); pos = vec2(g) * 8.0 + 4.0; ivec2 fl = textureSize(flow, 0) - 1;\n"
 "  vec2 bv = vec2(0.0); float best = sad(bv) - 0.05;\n"
-"  ivec2 n[6] = ivec2[6](ivec2(0), ivec2(o.x, 0), ivec2(0, o.y), o, ivec2(-o.x, 0), ivec2(0, -o.y));\n"
-"  for (int i = 0; i < 6; i++) { vec2 v = texelFetch(flow, clamp(h + n[i], ivec2(0), fl), 0).xy; if (v != bv) { float s = sad(v); if (s < best) { best = s; bv = v; } } }\n"
-"  if (best > 0.1) for (float st = 2.0; st > 0.2; st *= 0.5) { vec2 c = bv;\n"
+"  const ivec2 n[5] = ivec2[5](ivec2(0), ivec2(1, 0), ivec2(0, 1), ivec2(-1, 0), ivec2(0, -1));\n"
+"  for (int i = 0; i < 5; i++) { vec2 v = texelFetch(flow, clamp(g + n[i], ivec2(0), fl), 0).xy; if (v != bv) { float s = sad(v); if (s < best) { best = s; bv = v; } } }\n"
+"  if (best > 0.1) for (float st = 1.0; st > 0.2; st *= 0.5) { vec2 c = bv;\n"
 "    for (int i = 0; i < 9; i++) if (i != 4) { vec2 v = c + st * vec2(i % 3 - 1, i / 3 - 1); float s = sad(v); if (s < best) { best = s; bv = v; } } }\n"
-"  imageStore(dst, g, vec4(bv, best, 1.0)); }\n";
-/* a.x: the moment, 0 = the older picture, 1 = the newer. Each pixel is carried along the vector of its block, or along a
- * neighbour's (or stands still: a button over a moving picture) where that one fits it clearly better. Where none fits
- * (something appears or goes) the nearer picture shows, moved as its surroundings are, so nothing tears. */
+"  imageStore(dst, g, vec4(bv, best / 49.0, 1.0)); }\n";
+/* What the vectors are worth. z: how badly they fit around here; w: 1 = most of the picture was found again in the other,
+ * 0 = hardly anything was: the camera jumped, and there is nothing in between to make. */
+static const char k_judge[] =
+"layout(binding = 0) uniform sampler2D flow;\n"
+"layout(binding = 3, rgba16f) uniform writeonly image2D dst;\n"
+"void main() { ivec2 g = ivec2(gl_GlobalInvocationID.xy), d = imageSize(dst); if (any(greaterThanEqual(g, d))) return; float bad = 0.0, near = 0.0;\n"
+"  for (int y = 0; y < 12; y++) for (int x = 0; x < 20; x++) bad += smoothstep(0.03, 0.08, texelFetch(flow, ivec2((vec2(x, y) + 0.5) * vec2(d) / vec2(20.0, 12.0)), 0).z);\n"
+"  for (int i = 0; i < 9; i++) near += texelFetch(flow, clamp(g + (ivec2(i % 3, i / 3) - 1) * 2, ivec2(0), d - 1), 0).z;\n"
+"  imageStore(dst, g, vec4(texelFetch(flow, g, 0).xy, near / 9.0, bad < 92.0 ? 1.0 : 0.0)); }\n";
+/* a.x: the moment, 0 = the older picture, 1 = the newer. Each pixel is carried along the vector of its block or along a
+ * neighbour's, if that one fits it clearly better; what stands still in front of something moving (a button, a line of text)
+ * stands still, and what it hides in one picture is taken from the other. Where nothing fits the nearer picture shows as it is. */
 static const char k_synth[] =
 "layout(binding = 0) uniform sampler2D fa;\n"
 "layout(binding = 1) uniform sampler2D fb;\n"
 "layout(binding = 2) uniform sampler2D flow;\n"
 "layout(binding = 3, rgba8) uniform writeonly image2D dst;\n"
-"vec2 pos, D; float t;\n"
+"vec2 pos, D; float t; ivec2 fl;\n"
 "float gap(vec3 x, vec3 y) { vec3 d = abs(x - y); return max(d.r, max(d.g, d.b)); }\n"
 "vec3 A(vec2 v, vec2 o) { return textureLod(fa, (pos + o - t * v) / D, 0.0).rgb; }\n"
 "vec3 B(vec2 v, vec2 o) { return textureLod(fb, (pos + o + (1.0 - t) * v) / D, 0.0).rgb; }\n"
-"float cost(vec2 v) { return 0.4 * gap(A(v, vec2(0.0)), B(v, vec2(0.0))) + 0.15 * (gap(A(v, vec2(1.5, 0.5)), B(v, vec2(1.5, 0.5))) + gap(A(v, vec2(-1.5, -0.5)), B(v, vec2(-1.5, -0.5)))\n"
-"  + gap(A(v, vec2(-0.5, 1.5)), B(v, vec2(-0.5, 1.5))) + gap(A(v, vec2(0.5, -1.5)), B(v, vec2(0.5, -1.5)))); }\n"
+"float cost(vec2 v) { float s = 0.0; const vec2 o[13] = vec2[13](vec2(0), vec2(1.5, 0.5), vec2(-1.5, -0.5), vec2(-0.5, 1.5), vec2(0.5, -1.5), vec2(4.0, 0.5), vec2(-4.0, -0.5), vec2(0.5, 4.0), vec2(-0.5, -4.0), vec2(0.7*4.0, 0.7*4.0), vec2(-0.7*4.0, 0.7*4.0), vec2(0.7*4.0, -0.7*4.0), vec2(-0.7*4.0, -0.7*4.0));\n"
+"  for (int i = 0; i < 13; i++) s += (i < 5 ? 0.11 : 0.05625) * gap(A(v, o[i]), B(v, o[i])); return s; }\n"
+"vec4 at(vec2 p) { return texelFetch(flow, clamp(ivec2(p / 8.0), ivec2(0), fl), 0); }\n"
+"bool still(vec2 p) { ivec2 g = ivec2(floor(p)), d = ivec2(D) - 1; if (gap(texelFetch(fa, clamp(g, ivec2(0), d), 0).rgb, texelFetch(fb, clamp(g, ivec2(0), d), 0).rgb) > 0.012) return false; int n = 0;\n"
+"  for (int i = 0; i < 9; i++) { ivec2 o = clamp(g + ivec2(i % 3, i / 3) - 1, ivec2(0), d); if (gap(texelFetch(fa, o, 0).rgb, texelFetch(fb, o, 0).rgb) < 0.016) n++; } return n >= 4; }\n"
 "void main() { ivec2 g = ivec2(gl_GlobalInvocationID.xy), d = imageSize(dst); if (any(greaterThanEqual(g, d))) return; t = pc.a.x; vec3 c;\n"
-"  if (t <= 0.0) c = texelFetch(fa, g, 0).rgb; else if (t >= 1.0) c = texelFetch(fb, g, 0).rgb; else {\n"
-"    pos = vec2(g) + 0.5; D = vec2(d); ivec2 fl = textureSize(flow, 0) - 1, h = g / 8, o = ivec2((g.x & 7) < 4 ? -1 : 1, (g.y & 7) < 4 ? -1 : 1);\n"
-"    vec2 v = textureLod(flow, pos / (8.0 * vec2(fl + 1)), 0.0).xy; float best = cost(v);\n"
-"    if (best > 0.02) { ivec2 n[5] = ivec2[5](ivec2(0), ivec2(o.x, 0), ivec2(0, o.y), o, -o);\n"
-"      for (int i = 0; i < 6; i++) { vec2 w = i < 5 ? texelFetch(flow, clamp(h + n[i], ivec2(0), fl), 0).xy : vec2(0.0); float s = cost(w) + 0.01; if (s < best) { best = s; v = w; } } }\n"
-"    vec3 a = A(v, vec2(0.0)), b = B(v, vec2(0.0)); float agree = 1.0 - smoothstep(0.08, 0.25, best);\n"
-"    c = mix(t <= 0.5 ? a : b, mix(a, b, t), agree); }\n"
+"  pos = vec2(g) + 0.5; D = vec2(d); fl = textureSize(flow, 0) - 1; vec4 f = at(pos); f = at(pos + (0.5 - t) * f.xy); { vec4 q = textureLod(flow, pos / (8.0 * vec2(fl + 1)), 0.0); if (distance(q.xy, f.xy) < 3.0) f.xy = q.xy; }\n"
+"  if (t <= 0.0 || (f.w <= 0.0 && t <= 0.5)) c = texelFetch(fa, g, 0).rgb; else if (t >= 1.0 || f.w <= 0.0) c = texelFetch(fb, g, 0).rgb; else {\n"
+"    vec3 a0 = texelFetch(fa, g, 0).rgb, b0 = texelFetch(fb, g, 0).rgb; vec2 v = f.xy; float best = cost(v);\n"
+"    const vec2 n[16] = vec2[16](vec2(8, 0), vec2(-8, 0), vec2(0, 8), vec2(0, -8), vec2(14, 14), vec2(-14, 14), vec2(14, -14), vec2(-14, -14), vec2(32, 0), vec2(-32, 0), vec2(0, 32), vec2(0, -32), vec2(50, 24), vec2(-50, 24), vec2(50, -24), vec2(-50, -24));\n"
+"    for (int i = 0; i < 16; i++) { vec2 w = at(pos + n[i]).xy; float q = distance(w, f.xy);\n"
+"      if (q > 0.5 && (i < 8 || best > 0.03)) { float s = cost(w) + (i < 8 ? 0.01 : 0.02); if (s < best) { best = s; v = w; } } }\n"
+"    { float s = cost(vec2(0.0)) + 0.01; if (s < best) { best = s; v = vec2(0.0); } }\n"
+"    vec3 a = A(v, vec2(0.0)), b = B(v, vec2(0.0)); float wb = mix(t, t <= 0.5 ? 0.0 : 1.0, smoothstep(0.03, 0.10, best));\n"
+"    if (best > 0.03 && dot(f.xy, f.xy) > 1.0) { bool ha = still(pos - t * f.xy), hb = still(pos + (1.0 - t) * f.xy);\n"      /* what moves is behind what stands still in one of the two: taken from the other */
+"      if (ha != hb && !still(pos)) { v = f.xy; a = A(v, vec2(0.0)); b = B(v, vec2(0.0)); wb = ha ? 1.0 : 0.0; best = 0.0; } }\n"
+"    c = mix(mix(a, b, wb), t <= 0.5 ? a0 : b0, smoothstep(0.10, 0.25, best));\n"
+"    if (dot(v, v) > 1.0 && still(pos) && max(gap(a0, textureLod(fb, (pos + v) / D, 0.0).rgb), gap(b0, textureLod(fa, (pos - v) / D, 0.0).rgb)) > 0.06) c = a0;\n"
+"  }\n"
 "  imageStore(dst, g, vec4(pc.b.x > 0.5 ? c.bgr : c, 1.0)); }\n";
 
 void display_fit(int sw, int sh, int dw, int dh, int out[4]);
@@ -165,7 +205,7 @@ static VkFormat pp_unorm(VkFormat f) {                  /* the plain view of an 
     return VK_FORMAT_UNDEFINED;
 }
 static int pp_init(void) {
-    static const char *const body[PP_N] = {k_scale, k_easu, k_rcas, k_luma, k_flow, k_median, k_refine, k_synth};
+    static const char *const body[PP_N] = {k_scale, k_easu, k_rcas, k_quarter, k_half, k_flow, k_step, k_median, k_refine, k_judge, k_synth};
     if (PP.state) return PP.state > 0;
     PP.state = -1;
     if (!fmt_supported(VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ||
@@ -310,14 +350,21 @@ static int fg_take(VTex *vt, VTex *src, int s4[4]) {
     VkCommandBuffer c = R.cmd;
     if (FG.have && (FG.ring[old].pic.w != d4[2] || FG.ring[old].pic.h != d4[3])) FG.have = 0;      /* the window changed */
     pp_picture(c, src, s4, &FG.ring[cur].pic, d4[2], d4[3], 0);
-    pimg(c, &FG.ring[cur].luma, VK_FORMAT_R16_SFLOAT, d4[2] / 4, d4[3] / 4);
-    pp_run(c, PP_LUMA, &FG.ring[cur].pic, NULL, NULL, &FG.ring[cur].luma, 0, 0);
+    int w[3] = {(d4[2] + 3) / 4}, h[3] = {(d4[3] + 3) / 4}; const VkFormat vec = VK_FORMAT_R16G16B16A16_SFLOAT;
+    for (int i = 0; i < 3; i++) {
+        if (i) { w[i] = (w[i - 1] + 1) / 2; h[i] = (h[i - 1] + 1) / 2; }
+        pimg(c, &FG.ring[cur].small[i], VK_FORMAT_R8G8B8A8_UNORM, w[i], h[i]);
+        pp_run(c, i ? PP_HALF : PP_QUARTER, i ? &FG.ring[cur].small[i - 1] : &FG.ring[cur].pic, NULL, NULL, &FG.ring[cur].small[i], 0, 0);
+    }
     if (FG.have) {
-        int fw = (d4[2] + 15) / 16, fh = (d4[3] + 15) / 16;
-        pimg(c, &FG.raw, VK_FORMAT_R16G16B16A16_SFLOAT, fw, fh); pimg(c, &FG.med, VK_FORMAT_R16G16B16A16_SFLOAT, fw, fh); pimg(c, &FG.ring[cur].flow, VK_FORMAT_R16G16B16A16_SFLOAT, (d4[2] + 7) / 8, (d4[3] + 7) / 8);
-        pp_run(c, PP_FLOW, &FG.ring[old].luma, &FG.ring[cur].luma, NULL, &FG.raw, 0, 0);
-        pp_run(c, PP_MEDIAN, &FG.raw, NULL, NULL, &FG.med, 0, 0);
-        pp_run(c, PP_REFINE, &FG.ring[old].pic, &FG.ring[cur].pic, &FG.med, &FG.ring[cur].flow, 0, 0);
+        for (int i = 2; i >= 0; i--) {
+            pimg(c, &FG.raw[i], vec, (w[i] + 1) / 2, (h[i] + 1) / 2); pimg(c, &FG.med[i], vec, (w[i] + 1) / 2, (h[i] + 1) / 2);
+            pp_run(c, i == 2 ? PP_FLOW : PP_STEP, &FG.ring[old].small[i], &FG.ring[cur].small[i], i == 2 ? NULL : &FG.med[i + 1], &FG.raw[i], (float)(4 << i), 0);
+            pp_run(c, PP_MEDIAN, &FG.raw[i], NULL, NULL, &FG.med[i], 0, 0);
+        }
+        pimg(c, &FG.fine, vec, (d4[2] + 7) / 8, (d4[3] + 7) / 8); pimg(c, &FG.ring[cur].flow, vec, (d4[2] + 7) / 8, (d4[3] + 7) / 8);
+        pp_run(c, PP_REFINE, &FG.ring[old].pic, &FG.ring[cur].pic, &FG.med[0], &FG.fine, 0, 0);
+        pp_run(c, PP_JUDGE, &FG.fine, NULL, NULL, &FG.ring[cur].flow, 0, 0);
     }
     FG.n++; FG.game++; if (FG.have < FG_RING - 1) FG.have++;
     if (!InterlockedExchange(&g_fg_on, 1)) printf("nvn_vk_post: frame generation: %dx%d for a %.2f Hz monitor\n", d4[2], d4[3], display_refresh_hz());
@@ -398,8 +445,9 @@ void nvn_vk_fg_queued(void) { InterlockedExchange(&g_fg_queued, 1); }
 static void pimg_free(PImg *q) { if (q->img) { vkDestroyImageView(V.device, q->view, NULL); vkDestroyImage(V.device, q->img, NULL); } memset(q, 0, sizeof *q); }
 static void pp_shutdown(void) {
     InterlockedExchange(&g_fg_on, 0);
-    pimg_free(&PP.in); pimg_free(&PP.mid); pimg_free(&PP.out); pimg_free(&FG.raw); pimg_free(&FG.med);
-    for (int i = 0; i < FG_RING; i++) { pimg_free(&FG.ring[i].pic); pimg_free(&FG.ring[i].luma); pimg_free(&FG.ring[i].flow); }
+    pimg_free(&PP.in); pimg_free(&PP.mid); pimg_free(&PP.out); pimg_free(&FG.fine);
+    for (int i = 0; i < 3; i++) { pimg_free(&FG.raw[i]); pimg_free(&FG.med[i]); for (int k = 0; k < FG_RING; k++) pimg_free(&FG.ring[k].small[i]); }
+    for (int i = 0; i < FG_RING; i++) { pimg_free(&FG.ring[i].pic); pimg_free(&FG.ring[i].flow); }
     for (int i = 0; i < PP_N; i++) if (PP.pipe[i]) vkDestroyPipeline(V.device, PP.pipe[i], NULL);
     if (PP.pool) vkDestroyDescriptorPool(V.device, PP.pool, NULL);
     if (PP.lin) vkDestroySampler(V.device, PP.lin, NULL);

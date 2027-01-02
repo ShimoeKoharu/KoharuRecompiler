@@ -487,6 +487,8 @@ static DWORD WINAPI close_watchdog(LPVOID arg) {
  * is the foreground one and the cursor is over the picture. The arrow is hidden over the window while the hand follows it. */
 static volatile LONG g_mouse_hand_tick, g_mouse_wheel;
 void display_mouse_hand(void) { InterlockedExchange(&g_mouse_hand_tick, (LONG)GetTickCount()); }
+static volatile LONG g_mouse_clicks;
+int display_mouse_clicks(void) { return (int)InterlockedExchange(&g_mouse_clicks, 0); }      /* left button presses since the last call (mousetouch.c) */
 int display_mouse_wheel(void) { return (int)InterlockedExchange(&g_mouse_wheel, 0); }      /* notches since the last call, + = away from the user */
 int display_mouse(float *x, float *y, int *buttons) {
     POINT p; RECT rc;
@@ -539,6 +541,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         int osk_key(UINT msg, WPARAM w);
         if ((m == WM_CHAR || m == WM_KEYDOWN) && osk_key(m, w)) return 0;
     }
+    if (m == WM_LBUTTONDOWN) InterlockedIncrement(&g_mouse_clicks);
     if (m == WM_MOUSEWHEEL) { static int rest; rest += (short)HIWORD(w); InterlockedExchangeAdd(&g_mouse_wheel, rest / WHEEL_DELTA); rest %= WHEEL_DELTA; return 0; }      /* (nnhid.c mouse_poll) */
     return DefWindowProcW(h, m, w, l);
 }
@@ -634,6 +637,8 @@ static char g_title[96];
  * the focused window, the wheel's notches from the event watch, the arrow hidden while the hand follows it. */
 static volatile LONG g_mouse_hand_tick, g_mouse_wheel;
 void display_mouse_hand(void) { InterlockedExchange(&g_mouse_hand_tick, (LONG)GetTickCount()); }
+static volatile LONG g_mouse_clicks;
+int display_mouse_clicks(void) { return (int)InterlockedExchange(&g_mouse_clicks, 0); }      /* left button presses since the last call (mousetouch.c) */
 int display_mouse_wheel(void) { return (int)InterlockedExchange(&g_mouse_wheel, 0); }      /* notches since the last call, + = away from the user */
 int display_mouse(float *x, float *y, int *buttons) {
     SDL_Window *w = (SDL_Window *)g_hwnd;
@@ -658,6 +663,7 @@ static bool SDLCALL close_watch(void *user, SDL_Event *e) {
     if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND) InterlockedExchange(&g_app_background, 1);
     if (e->type == SDL_EVENT_DID_ENTER_FOREGROUND) InterlockedExchange(&g_app_background, 0);
 #endif
+    if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN && e->button.button == SDL_BUTTON_LEFT) InterlockedIncrement(&g_mouse_clicks);
     if (e->type == SDL_EVENT_MOUSE_WHEEL) {
         static float rest;
         rest += e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e->wheel.y : e->wheel.y;
@@ -672,7 +678,9 @@ static bool SDLCALL close_watch(void *user, SDL_Event *e) {
     }
     return true;
 }
-/* U2, the settings menu (menu.cpp, render thread) asks; the window thread does it (window_mode_service), as WM_APP + 0x51 /
+/* Borderless is the desktop's own fullscreen here, as fullscreen is: a window without a frame as large as the screen lets the
+ * desktop's panel slide over the game as soon as the pointer touches the edge it hides at.
+ * U2, the settings menu (menu.cpp, render thread) asks; the window thread does it (window_mode_service), as WM_APP + 0x51 /
  * 0x52 on Windows. mode: 0 windowed, 1 borderless over the screen, 2 the desktop's fullscreen (graphics.ini window). */
 static volatile LONG g_mode_req = -1, g_size_req, g_size_w, g_size_h, g_mode_now;
 static int g_win_w, g_win_h;                          /* the windowed size, for the way back from borderless / fullscreen */
@@ -691,13 +699,11 @@ static void window_mode_service(SDL_Window *w) {
     }
     LONG m = InterlockedExchange(&g_mode_req, -1);
     if (m >= 0) {
-        if (m == 2) { SDL_SetWindowFullscreenMode(w, NULL); SDL_SetWindowFullscreen(w, true); }      /* NULL: the desktop's mode, no mode change */
+        if (m) { SDL_SetWindowFullscreenMode(w, NULL); SDL_SetWindowFullscreen(w, true); }      /* NULL: the desktop's mode, no mode change */
         else {
             SDL_SetWindowFullscreen(w, false);
-            SDL_SetWindowBordered(w, m == 0);
-            SDL_Rect r;
-            if (m == 1 && SDL_GetDisplayBounds(SDL_GetDisplayForWindow(w), &r)) { SDL_SetWindowPosition(w, r.x, r.y); SDL_SetWindowSize(w, r.w, r.h); }
-            else if (m == 0) { SDL_SetWindowSize(w, g_win_w, g_win_h); SDL_SetWindowPosition(w, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED); }
+            SDL_SetWindowBordered(w, true);
+            SDL_SetWindowSize(w, g_win_w, g_win_h); SDL_SetWindowPosition(w, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
         }
         InterlockedExchange(&g_mode_now, m);
         printf("display: window mode %s (settings menu)\n", m == 2 ? "fullscreen" : m ? "borderless" : "windowed"); fflush(stdout);
@@ -714,6 +720,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     (void)arg;
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
+    SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");      /* (another window on a second screen does not put the game away) */
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");      /* Back opens PC Settings (menu.cpp) instead of ending the game unsaved */
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) { printf("display: SDL video cannot start: %s\n", SDL_GetError()); fflush(stdout); ExitProcess(5); }
     const GfxOptions *go = gfx_options();
@@ -733,7 +740,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     if (go->window_mode) {
         const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
         if (dm) { cw = dm->w; ch = dm->h; }
-        flags |= go->window_mode == 2 ? SDL_WINDOW_FULLSCREEN : SDL_WINDOW_BORDERLESS;
+        flags |= SDL_WINDOW_FULLSCREEN;
     }
     printf("display: window %s, client %dx%d (graphics.ini), SDL video driver %s\n", go->window_mode == 2 ? "fullscreen" : go->window_mode ? "borderless" : "windowed", cw, ch, SDL_GetCurrentVideoDriver());
     snprintf(g_title, sizeof g_title, "%s", window_title());

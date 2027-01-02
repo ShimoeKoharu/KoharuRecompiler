@@ -23,7 +23,7 @@ It builds the four games [listed below](#games), not every Switch game: each one
 |---|---|---|
 | **Tomodachi Life: Living the Dream** | 1.0.4, or 1.0.0 without the update | Playable |
 | **Miitopia** | 1.0.3 | Plays from the start, with a Mii maker made for this project, to the first world map, at its own 30 frames a second (frame generation makes it smoother). The Mii maker needs the Mii parts of your console: setup takes them from a cartridge image (`.xci`) of any game or from a dump of your console's firmware, when it finds one |
-| **Super Mario 3D World + Bowser's Fury** | 1.2.2 | Plays: title, world map, the first level and saving in 3D World, and the start of Bowser's Fury, at 60 frames a second. Not fixed yet: now and then a stretched shape lies across the picture for two or three seconds |
+| **Super Mario 3D World + Bowser's Fury** | 1.2.2 | Plays: title, world map, the first level and saving in 3D World, and the start of Bowser's Fury, at 60 frames a second |
 | **Super Mario RPG** | 1.0.1 | Plays: title, opening film, the first rooms of Bowser's Keep, the menus, battles and saving, at 60 frames a second, with sound |
 
 **The three newer games were only tried with scripted key presses, as far as the table says. Nobody has played them through**, so expect problems later on.
@@ -109,9 +109,11 @@ error `0x00000004`. To update, open **Updates** in the builder.
 
 ## Settings
 
-**PC Settings** opens in the game with **F1**, a controller's **HOME** / Guide button, or **-** and **+** held together for a second. It has the
-window, resolution, upscaling, sharpening, frame generation, widescreen, frame rate (Tomodachi Life only), vsync, renderer, volume, language, mouse and controls. A
-star marks what changes at the next start.
+**PC Settings** opens in every game with **F1**, a controller's **HOME** / Guide button, or **-** and **+** held together for a second. It has three
+pages: **PC Settings** (screen, resolution, upscaling, sharpening, frame generation, widescreen, vsync, renderer, volume, language, and for Tomodachi Life
+frame rate, mouse and saving), **Controls** and **Screenshots**. Change pages with **Q** / **E** or L / R, or click. A star marks what changes at the next start.
+
+The settings on the first page are shared: change them in one game and the others start with them too. Keys belong to each game.
 
 - **Upscaling** is for a resolution below the window's. FSR 1 enlarges each picture. Temporal, FSR 2, FSR 3, FSR 4 and DLSS build a sharper one from
   several pictures and keep menus and text at full size; they need Vulkan.
@@ -119,15 +121,22 @@ star marks what changes at the next start.
   later, and small text that moves fast can show specks. Vulkan only.
 - **Fast-forward:** hold **Tab**, or both stick buttons of a controller.
 - **Save now** (Tomodachi Life) saves at once and the game goes on.
+- **Screenshots:** **F10**, or a controller's Capture / Share button, saves a PNG of the game without the menu. The **Screenshots** page shows them, large or
+  side by side, deletes them and opens their folder. **Controls** has the key ("Take a screenshot").
 
-Each game has its own folders. `<game>` is `miitopia`, `sm3dw` or `smrpg`:
+Everything of yours is in one `koharu` folder, with a folder for each game. `<Game>` is `Tomodachi Life`, `Miitopia`, `Super Mario 3D World` or
+`Super Mario RPG`; `<id>` is `miitopia`, `sm3dw` or `smrpg`:
 
 | | Linux | Windows |
 |---|---|---|
-| Saves, Tomodachi Life | `~/.local/share/tomodachi-recomp/userdata` | `build\userdata` |
-| Saves, the other games | `~/.local/share/koharu-recompiler/<game>/userdata` | `build-<game>\userdata` |
+| Shared settings | `~/.local/share/koharu/graphics.ini` | `%APPDATA%\koharu\graphics.ini` |
+| Saves | `~/.local/share/koharu/<Game>/userdata` | `%APPDATA%\koharu\<Game>\userdata` |
+| Screenshots | `~/.local/share/koharu/<Game>/screenshots` | `%APPDATA%\koharu\<Game>\screenshots` |
+| Keys | `~/.local/share/koharu/<Game>/controllers.ini` | `%APPDATA%\koharu\<Game>\controllers.ini` |
 | Build, Tomodachi Life | `build-linux` | `build` |
-| Build, the other games | `build-linux-<game>` | `build-<game>` |
+| Build, the other games | `build-linux-<id>` | `build-<id>` |
+
+Saves and settings of an earlier version move there by themselves at the next start.
 
 **Tomodachi Life 1.0.4 upgrades a 1.0.0 save, and 1.0.0 cannot read it afterwards**, so back it up first if you may go back.
 
@@ -137,8 +146,8 @@ first time can still stutter for a moment.
 
 ## Controls
 
-The games are played as on a docked Switch. The words in brackets say what a button does in Tomodachi Life. Super Mario 3D World has
-keys of its own, listed below.
+The games are played as on a docked Switch. The words in brackets say what a button does in Tomodachi Life. The other three games have
+keys of their own, listed below.
 
 | Switch | Controller | Keyboard |
 |---|---|---|
@@ -162,6 +171,17 @@ keys of its own, listed below.
 | Crouch | ZL / ZR | Ctrl (or Z) / right click (or C) |
 | Pause | + | Esc (or =, number pad +) |
 
+**Super Mario RPG:**
+
+| Action | Switch | Keyboard and mouse |
+|---|---|---|
+| Jump, and back in menus | B | Space (or Backspace), right click |
+| OK, talk, attack | A | Enter, left click |
+| Menu | + | Esc (or =, number pad +); in a menu Esc goes back |
+| Items / special moves | X / Y | X or T / Y or R |
+
+**Miitopia:** OK is Enter, Space or left click, back is Esc, Backspace or right click, and the menu is X or M.
+
 With the keyboard in use, every game's prompts show your keys in place of the Switch buttons; with a controller they show its buttons.
 
 **In Tomodachi Life** keys move the hand like a stick: a tap nudges it (half speed for the first 0.3 s, for small targets), a held key crosses
@@ -179,9 +199,13 @@ that button. On the Palette House canvas the pen is where the mouse is and draws
 On the keyboard for names
 and words, pointing selects a key, a left click types it and a right click deletes; the hints at its top can be clicked too.
 
+**Mouse in Miitopia, 3D World and Mario RPG** (always on): in menus the mouse works like a finger on a touch screen. Pointing at a button
+selects it, a click presses it, and the button hints on screen can be clicked. In Miitopia you can also click a place on the
+map to walk there, and drag a dish onto a Mii at the inn. While playing 3D World and Mario RPG the mouse buttons are the keys set under **Controls**.
+
 **Changing the keys**, in every game: PC Settings (F1), **Controls**. Choose a button and press the new key or mouse button; Delete leaves
-it without one, and "Back to the default" at the end of the list restores them all. A key another button had moves to the new one. Tab, F1, F2, F11 and F12 are
-taken. For a controller, pick it in the first row with left / right; what you change holds for every controller of that kind. The same is in `build\config\controllers.ini`, where a button can have
+it without one, and "Back to the default" at the end of the list restores them all. A key another button had moves to the new one. Tab, F1, F2, F11, F12 and the screenshot key are
+taken. For a controller, pick it in the first row with left / right; what you change holds for every controller of that kind. The same is in the game's `controllers.ini`, where a button can have
 up to three keys (`A = ENTER, SPACE`; the mouse buttons are `MOUSE1` to `MOUSE5`). A keyboard section still holding the old default keys (Z / X / C / V) is moved to the
 keys above by itself; one you changed is kept.
 
@@ -213,7 +237,6 @@ Found in this version:
 - FSR 4 and DLSS fall back to the temporal upscaler when they cannot start; the log says why.
 - Frame generation can show specks on small, fast-moving text.
 - With FSR 2 and FSR 3 the outline of a moving character is a little rougher than the scenery.
-- Super Mario 3D World: now and then a stretched shape lies across the picture for two or three seconds.
 
 Carried over from the original project (Tomodachi Life), and not checked again here:
 

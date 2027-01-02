@@ -490,10 +490,10 @@ static int fmt_get(int nf, Fmt *f) {
     case 0x35: return SET(0x88F0, GL_DEPTH_STENCIL_, 0x84FA, 4, 3);
     case 0x36: return SET(0x8CAD, GL_DEPTH_STENCIL_, 0x8DAD, 8, 3);
     case 0x37: case 0x38: return SET(0x8C43, 0x1908, 0x1401, 4, 0);
-    case 0x39: return SET(0x8056, 0x1908, 0x8033, 2, 0);
-    case 0x3A: return SET(0x8050, 0x1908, 0x8034, 2, 0);
-    case 0x3B: return SET(0x8057, 0x1908, 0x8034, 2, 0);
-    case 0x3C: return SET(0x8D62, 0x1907, 0x8363, 2, 0);
+    case 0x39: return SET(0x8056, 0x1908, 0x8365, 2, 0);      /* red in the lowest bits */
+    case 0x3A: return SET(0x8050, 0x1908, 0x8366, 2, 0);
+    case 0x3B: return SET(0x8057, 0x1908, 0x8366, 2, 0);
+    case 0x3C: return SET(0x8D62, 0x1907, 0x8364, 2, 0);
     case 0x3D: return SET(0x8059, 0x1908, 0x8368, 4, 0);
     case 0x3E: return SET(0x906F, 0x8D99, 0x8368, 4, 0);
     case 0x3F: return SET(0x8C3A, 0x1907, 0x8C3B, 4, 0);
@@ -514,7 +514,7 @@ static int fmt_get(int nf, Fmt *f) {
     case 0x4E: return BC(0x8E8D, 16);
     case 0x4F: return BC(0x8E8E, 16);
     case 0x50: return BC(0x8E8F, 16);
-    case 0x95: return SET(0x8D62, GL_BGR_, 0x8363, 2, 0);
+    case 0x95: return SET(0x8D62, GL_BGR_, 0x8364, 2, 0);
     case 0x99: case 0x9A: return SET(0x8058, GL_BGRA_, 0x1401, 4, 0);
     case 0x9B: case 0x9C: return SET(0x8C43, GL_BGRA_, 0x1401, 4, 0);
     }
@@ -4047,7 +4047,7 @@ static const char *const k_op_name[OP_COUNT] = {
     "DispatchComputeIndirect", "SetRenderEnable", "ResetCounter", "ReportCounter", "ReportValue", "FenceSync", "WaitSync", "SignalEvent", "WaitEvent",
     "BindCoverageModulationTable", "DebugGroup", "DrawTexture", "BindDeferred", "BindSeparateTexture", "BindSeparateSampler"};
 
-typedef struct { uint8_t *data; size_t len; uint32_t gen, model_cmd, model_ctrl, dispatches; int finalized, r_n, inv_k; uint64_t inv_off, inv_size; LONG64 created, used, inval; uint64_t r_pool[4], r_lo[4], r_hi[4]; } List;   /* r_*: the game's command memory the list occupies; inval: frame + 1 at which the game gave that memory out again */
+typedef struct { uint8_t *data; size_t len; uint32_t gen, model_cmd, model_ctrl, dispatches; int finalized, r_n, inv_k; uint64_t inv_off, inv_size; LONG64 created, used, inval; uint64_t r_pool[4], r_lo[4], r_hi[4]; uint32_t win; } List;   /* r_*: the game's command memory the list occupies; inval: frame + 1 at which the game gave that memory out again */
 static LONG64 g_list_bytes;
 static int g_listlog_dbg;      /* TOMO_LISTLOG=1: calls of lists whose memory the game had given out again */
 static List *g_lists;
@@ -4234,7 +4234,7 @@ static uint64_t list_register(uint8_t *data, size_t len, uint32_t model_cmd, uin
     }
     g_lists[i].data = data; g_lists[i].len = len; g_lists[i].created = g_st.frames; g_lists[i].used = -1;
     g_lists[i].model_cmd = model_cmd; g_lists[i].model_ctrl = model_ctrl; g_lists[i].dispatches = dispatches; g_lists[i].finalized = 0;
-    g_lists[i].inval = 0; g_lists[i].r_n = cb->r_n;
+    g_lists[i].inval = 0; g_lists[i].r_n = cb->r_n; g_lists[i].win = cb->win;
     for (int k = 0; k < cb->r_n; k++) { g_lists[i].r_pool[k] = cb->r_pool[k]; g_lists[i].r_lo[k] = cb->r_lo[k]; g_lists[i].r_hi[k] = cb->r_hi[k]; }
     lb_list(i, 1);
     g_list_bytes += (LONG64)len;
@@ -9159,8 +9159,22 @@ int display_l1_trace(void); double display_l1_ms(void); const char *guest_thread
 #else
 int display_l1_trace(void); double display_l1_ms(void); const char *guest_thread_name_of(DWORD tid);
 #endif
+static Tex *g_window_tex[16];
+static volatile int g_window_tex_n;
+int nvn_front_tex_is_window(const Tex *t) { for (int i = 0; i < g_window_tex_n; i++) if (g_window_tex[i] == t) return 1; return 0; }
+/* which of them a recording writes: as a render target or by a copy, and through the lists it calls. Read at the submission
+ * (l1_pipe_after_submit): only the submission that draws into the window's texture makes the picture. */
+static uint32_t window_tex_bit(const Tex *t) { if (t) for (int i = 0; i < g_window_tex_n; i++) if (g_window_tex[i] == t) return 1u << i; return 0; }
+static void cb_writes(Ctx *c, const Tex *t) { uint32_t b = window_tex_bit(t); if (b) cb_get(A0)->win |= b; }
+static uint32_t lists_win(const uint64_t *handles, int n) {
+    uint32_t w = 0;
+    AcquireSRWLockShared(&g_list_lock);
+    for (int i = 0; i < n; i++) { uint32_t k = (uint32_t)handles[i] - 1; if (handles[i] && k < (uint32_t)g_list_count && g_lists[k].data) w |= g_lists[k].win; }
+    ReleaseSRWLockShared(&g_list_lock);
+    return w;
+}
 #define L1T(...) do { if (display_l1_trace()) { char l1b_[240]; snprintf(l1b_, sizeof l1b_, __VA_ARGS__); printf("l1-trace: %+8.2f %-26s lr %09llx %s%c", display_l1_ms(), guest_thread_name_of(GetCurrentThreadId()) ? guest_thread_name_of(GetCurrentThreadId()) : "?", (unsigned long long)c->x[30], l1b_, 10); } } while (0)
-static void cmd_begin(Ctx *c) { L1T("begin recording cb %llx", (unsigned long long)A0); CmdBuf *cb = cb_get(A0); cb->len = 0; cb->recording = 1; cb->rec_cmd = cb->rec_ctrl = 0; cb->dispatches = 0; cb->r_n = 0; cb->r_start = cb->cmd_used; }
+static void cmd_begin(Ctx *c) { L1T("begin recording cb %llx", (unsigned long long)A0); CmdBuf *cb = cb_get(A0); cb->len = 0; cb->recording = 1; cb->win = 0; cb->rec_cmd = cb->rec_ctrl = 0; cb->dispatches = 0; cb->r_n = 0; cb->r_start = cb->cmd_used; }
 static void cmd_end(Ctx *c) {
     CmdBuf *cb = cb_get(A0);
     cb->ctrl_used += 32; cb->rec_ctrl += 32;
@@ -9171,7 +9185,7 @@ static void cmd_end(Ctx *c) {
     cb->data = NULL; cb->len = cb->cap = 0; cb->recording = 0;
     RET(h);
 }
-static void cmd_call(Ctx *c) { uint64_t src = A2; int n = (int)A1; Cmd *m = rec(c, OP_CALL, (size_t)n * 8); memcpy(BLOB(m), P(src), (size_t)n * 8); }
+static void cmd_call(Ctx *c) { uint64_t src = A2; int n = (int)A1; Cmd *m = rec(c, OP_CALL, (size_t)n * 8); memcpy(BLOB(m), P(src), (size_t)n * 8); if (n > 0) cb_get(A0)->win |= lists_win((const uint64_t *)BLOB(m), n); }
 static void cmd_texpool(Ctx *c) { rec(c, OP_TEXPOOL, 0)->a[0] = (uint64_t)(uintptr_t)hobj(A1, K_TPOOL); }
 static void cmd_smppool(Ctx *c) { rec(c, OP_SMPPOOL, 0)->a[0] = (uint64_t)(uintptr_t)hobj(A1, K_SPOOL); }
 static void cmd_program(Ctx *c) { rec(c, OP_PROGRAM, 0)->a[0] = (uint64_t)(uintptr_t)hobj(A1, K_PROG); }
@@ -9250,6 +9264,7 @@ static void cmd_targets(Ctx *c) {                       /* (cmdbuf, count, textu
     Cmd *m = rec(c, OP_TARGETS, sizeof r);
     m->a[0] = (uint64_t)n;
     memcpy(BLOB(m), r, sizeof r);
+    for (int i = 0; i < n; i++) cb_writes(c, r[i].tex);
 }
 static void cmd_stencil_ref(Ctx *c) { rec(c, OP_STENCIL_REF, 0); }
 static void cmd_stencil_vmask(Ctx *c) { rec(c, OP_STENCIL_VMASK, 0); }
@@ -9287,6 +9302,7 @@ static void cmd_copy_buf_tex(Ctx *c) {                  /* (cmdbuf, buffer, text
     memset(BLOB(m), 0, 48);
     if (view) memcpy(BLOB(m), P(view), sizeof(View));
     if (region) memcpy(BLOB(m) + 24, P(region), 24);
+    cb_writes(c, t);
 }
 static void cmd_copy_tex_tex(Ctx *c) {                  /* (cmdbuf, src, srcView, srcRegion, dst, dstView, dstRegion, flags) */
     uint64_t sv = A2, sr = A3, dv = A5, dr = A6;
@@ -9298,6 +9314,7 @@ static void cmd_copy_tex_tex(Ctx *c) {                  /* (cmdbuf, src, srcView
     if (sr) memcpy(BLOB(m) + 24, P(sr), 24);
     if (dv) memcpy(BLOB(m) + 48, P(dv), sizeof(View));
     if (dr) memcpy(BLOB(m) + 72, P(dr), 24);
+    cb_writes(c, d);
 }
 static void cmd_copy_tex_buf(Ctx *c) {                  /* (cmdbuf, texture, view, region, buffer, flags) */
     uint64_t view = A2, region = A3;
@@ -9310,7 +9327,7 @@ static void cmd_copy_tex_buf(Ctx *c) {                  /* (cmdbuf, texture, vie
     if (region) memcpy(BLOB(m) + 24, P(region), 24);
 }
 static void cmd_sample_mask(Ctx *c) { rec(c, OP_SAMPLEMASK, 0); }                     /* (cmdbuf, mask) */
-static void cmd_downsample(Ctx *c) { Tex *s = hobj(A1, K_TEX), *d = hobj(A2, K_TEX); Cmd *m = rec(c, OP_DOWNSAMPLE, 0); m->a[0] = (uint64_t)(uintptr_t)s; m->a[1] = (uint64_t)(uintptr_t)d; }
+static void cmd_downsample(Ctx *c) { Tex *s = hobj(A1, K_TEX), *d = hobj(A2, K_TEX); Cmd *m = rec(c, OP_DOWNSAMPLE, 0); m->a[0] = (uint64_t)(uintptr_t)s; m->a[1] = (uint64_t)(uintptr_t)d; cb_writes(c, d); }
 static void cmd_copy_buf_buf(Ctx *c) { rec(c, OP_COPY_BUF_BUF, 0); }                  /* (cmdbuf, src, dst, size, flags) */
 static void cmd_update_ubo(Ctx *c) {                    /* (cmdbuf, buffer, bufferSize, offset, size, data) */
     uint64_t size = A4, src = A5;
@@ -9430,7 +9447,7 @@ void nvn_front_racechk(const uint64_t *handles, int count, int phase) {      /* 
 }
 
 /* ---- queue and window */
-static void l1_pipe_after_submit(void); static int l1_pipe_wait(void);
+static void l1_pipe_after_submit(const uint64_t *handles, int n); static int l1_pipe_wait(void);
 /* A batch that only names the texture and sampler pools reads no guest memory: no write-watch scan for it. The island submits
  * two such batches a frame next to the big one, and each waited for a full scan (2 ms over 800 MB with 70 Miis): 2-4 ms of
  * every frame's render thread. TOMO_WW_SKIPEMPTY=0: a scan for every batch, as before. */
@@ -9491,7 +9508,7 @@ static void queue_submit(Ctx *c) {                      /* (queue, count, handle
             free(copy);
             if (j.snap) snap_fill(j.snap, j.handles, j.count);
         } else gl_run(g_rb->submit, &j);
-        l1_pipe_after_submit();      /* L1 round 2 (SSBU_L1_PIPE=1): the picture is complete after this submission: present it now, hold the game here */
+        l1_pipe_after_submit(j.handles, j.count);      /* L1 round 2 (SSBU_L1_PIPE=1): the picture is complete after this submission: present it now, hold the game here */
     }
 }
 static void wb_set_textures(Ctx *c) {                   /* (builder, count, textures[]): kept in the builder (0x40 bytes) */
@@ -9500,9 +9517,6 @@ static void wb_set_textures(Ctx *c) {                   /* (builder, count, text
     for (int i = 0; i < n; i++) wr64(A0 + 8 + (uint64_t)i * 8, rd64(A2 + (uint64_t)i * 8));
 }
 /* Track V/O session 9: the textures of every window the game made (for the Vulkan back end's resolution scale: nvn_vk_draw.c wintex_is). */
-static Tex *g_window_tex[16];
-static volatile int g_window_tex_n;
-int nvn_front_tex_is_window(const Tex *t) { for (int i = 0; i < g_window_tex_n; i++) if (g_window_tex[i] == t) return 1; return 0; }
 static void win_initialize(Ctx *c) {                    /* (window, builder) */
     Window *w = hnew(A0, K_WIN, sizeof *w);
     w->count = (int)(rd32(A1) & 0xff) <= 6 ? (int)(rd32(A1) & 0xff) : 0;
@@ -9617,9 +9631,24 @@ static int l1_pipe_wait(void) {
     return 1;
 }
 static void l1_nop_job(void *arg) { (void)arg; }
-static void l1_pipe_after_submit(void) {
+static LONG64 g_l1_side, g_l1_late, g_l1_atpresent;      /* submissions that were not the picture; ones that wrote to a picture already handed over; pictures handed over only at the game's present */
+static void l1_pipe_present(void);
+static void l1_pipe_after_submit(const uint64_t *handles, int n) {
     { static int sh = -1; if (sh < 0) sh = getenv("SSBU_L1_SUBMIT_HOLD") && atoi(getenv("SSBU_L1_SUBMIT_HOLD")); if (sh && !g_l1_pipe && InterlockedExchange(&g_l1_sh_pending, 0)) gl_run(l1_nop_job, NULL); }      /* TEST: old path, but the game waits until the render thread has replayed this submission (is the old picture a race with the game's next frame?) */
-    if (!InterlockedExchange(&g_l1_pipe_pending, 0)) return;
+    /* The game also submits work that is not the picture, sometimes between its wait and the frame's submission (Miitopia: a
+     * list of 21 KB from its graphics thread, every one or two seconds). Taken for the picture, it put the texture on the
+     * screen with the contents of two frames ago, held the game for a frame, and the finished picture was never shown: models,
+     * shadows and the camera jumped back for one frame. Only a submission that writes the acquired texture counts; a game
+     * whose picture is not seen here presents it itself (queue_present). */
+    if (g_l1_pipe <= 0) return;
+    Window *aw = g_l1_acq_win;
+    int ai = (int)g_l1_acq_idx;
+    uint32_t bit = aw && ai >= 0 && ai < aw->count ? window_tex_bit(aw->tex[ai]) : 0;
+    if (bit && !(lists_win(handles, n) & bit)) { if (g_l1_pipe_pending) g_l1_side++; return; }
+    if (!InterlockedExchange(&g_l1_pipe_pending, 0)) { if (g_l1_early_win) g_l1_late++; return; }
+    l1_pipe_present();
+}
+static void l1_pipe_present(void) {
     { int r1_ra_quiet(void); if (r1_ra_quiet()) return; }      /* R1 round 5, run-ahead: the real pass's submission repeats the picture the speculative pass presented: not presented, the game not held */
     Window *w = g_l1_acq_win;
     if (!w || (w->native && w->native == album_movie_native_window())) { display_wait_refresh(); return; }
@@ -9631,7 +9660,7 @@ static void l1_pipe_after_submit(void) {
     gl_post(g_rb->present, &j, sizeof j);
     display_wait_refresh();
 }
-void nvn_l1_report(FILE *out) { if (g_l1_early_n || g_l1_early_miss) fprintf(out, "l1: early presents %lld, game presents that did not match an early present %lld%c", (long long)g_l1_early_n, (long long)g_l1_early_miss, 10); }
+void nvn_l1_report(FILE *out) { if (g_l1_early_n || g_l1_early_miss) fprintf(out, "l1: early presents %lld, game presents that did not match an early present %lld; submissions beside the picture %lld, into a picture already handed over %lld, pictures handed over at the present %lld%c", (long long)g_l1_early_n, (long long)g_l1_early_miss, (long long)g_l1_side, (long long)g_l1_late, (long long)g_l1_atpresent, 10); }
 static void queue_present(Ctx *c) {                     /* (queue, window, textureIndex) */
     PresentJob j = {hobj(A1, K_WIN), (int)A2};
     L1T("PRESENT texture %d", (int)A2);
@@ -9641,6 +9670,7 @@ static void queue_present(Ctx *c) {                     /* (queue, window, textu
     int ra_mode; { int r1_ra_present_mode(void); ra_mode = g_l1_pipe > 0 ? r1_ra_present_mode() : 0; }      /* R1 round 5, run-ahead: 2 = the real pass's present (nothing), 1 = presented at the speculative submission already */
     if (ra_mode == 2) return;
     if (ra_mode == 1 && g_l1_early_win == j.win) j.index = (int)g_l1_early_idx;      /* (the restore rolled the game's texture index back, the host's acquire count is not: the texture presented is the host's) */
+    if (g_l1_pipe > 0 && j.win == g_l1_acq_win && j.index == (int)g_l1_acq_idx && InterlockedExchange(&g_l1_pipe_pending, 0)) { g_l1_atpresent++; l1_pipe_present(); }      /* no submission of this frame was seen to write the texture: shown now, on the same clock */
     if (g_l1_early_win && g_l1_early_win == j.win && g_l1_early_idx == j.index) {      /* L1: this picture was presented at the game's wait already: only the pacing bookkeeping */
         g_l1_early_win = NULL;
         if (g_l1_pipe) {      /* round 2: planned and held at the submission already; a picture wanted by SSBU_SHOT_FIGHT is saved by presenting the same texture again (test only) */
@@ -10217,6 +10247,7 @@ static void cmd_clear_texture(Ctx *c) {                 /* (cmdbuf, texture, vie
     if (view) memcpy(BLOB(m), P(view), sizeof(View));
     if (region) memcpy(BLOB(m) + 24, P(region), 24); else m->a[6] = 1;
     if (color) memcpy(BLOB(m) + 48, P(color), 16);
+    cb_writes(c, t);
 }
 static void cmd_downsample_view(Ctx *c) {               /* (cmdbuf, src, srcView, dst, dstView) */
     uint64_t sv = A2, dv = A4;
@@ -10226,6 +10257,7 @@ static void cmd_downsample_view(Ctx *c) {               /* (cmdbuf, src, srcView
     memset(BLOB(m), 0, 48);
     if (sv) memcpy(BLOB(m), P(sv), sizeof(View));
     if (dv) memcpy(BLOB(m) + 24, P(dv), sizeof(View));
+    cb_writes(c, d);
 }
 static void cmd_draw_arrays_indirect(Ctx *c) { Cmd *m = rec(c, OP_DRAW_INDIRECT, 0); m->a[6] = 0; m->a[4] = 1; m->a[5] = 0; m->a[3] = m->a[1]; m->a[1] = 0; m->a[2] = 0; }      /* (cmdbuf, mode, indirect) */
 static void cmd_draw_elements_indirect(Ctx *c) { Cmd *m = rec(c, OP_DRAW_INDIRECT, 0); m->a[6] = 1; m->a[4] = 1; m->a[5] = 0; }   /* (cmdbuf, mode, type, indexBuffer, indirect) */

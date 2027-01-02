@@ -10,6 +10,7 @@
  * GL_ARB_gl_spirv; without it the menu stays off and the log says so. */
 #include "menu.h"
 #include "menu_gl_spv.h"
+#include "shots.h"
 
 typedef void (APIENTRY *mg_shader_binary_t)(GLsizei, const GLuint *, GLenum, const void *, GLsizei);
 typedef void (APIENTRY *mg_specialize_t)(GLuint, const char *, GLuint, const GLuint *, const GLuint *);
@@ -84,7 +85,16 @@ static int mg_init(HGLRC main_rc) {
 static void mg_font(void) {                       /* the atlas: made once, again when menu.cpp rebuilds it */
     int w = 0, h = 0;
     const unsigned char *px = menu_font_rgba(&w, &h);
-    if (!px || (g_mg.font && w == g_mg.font_w && h == g_mg.font_h)) return;
+    int part[4];
+    if (px && g_mg.font && w == g_mg.font_w && h == g_mg.font_h) {
+        if (!menu_font_changed(part)) return;      /* a screenshot's small copy: that part again */
+        mg_sub_t again = (mg_sub_t)wglGetProcAddress("glTextureSubImage2D");
+        glPixelStorei(0x0CF2 /* UNPACK_ROW_LENGTH */, w);
+        again(g_mg.font, 0, part[0], part[1], part[2], part[3], 0x1908 /* RGBA */, GL_UNSIGNED_BYTE, px + ((size_t)part[1] * w + part[0]) * 4);
+        glPixelStorei(0x0CF2, 0);
+        return;
+    }
+    if (!px) return;
     mg_texs_t texs = (mg_texs_t)wglGetProcAddress("glCreateTextures");
     mg_store_t store = (mg_store_t)wglGetProcAddress("glTextureStorage2D");
     mg_sub_t sub = (mg_sub_t)wglGetProcAddress("glTextureSubImage2D");
@@ -121,10 +131,27 @@ static void mg_shot(int W, int H, int top_first) {      /* SSBU_MENU_TEST: the w
     menu_shot_done(path, W, H, f != NULL);
 }
 
+static void mg_keep(int W, int H, int top_first) {      /* the screenshot key (shots.c): the picture before the menu, without the black bars */
+    void display_fit(int sw, int sh, int dw, int dh, int out[4]);
+    int q[4];
+    display_fit(16, 9, W, H, q);
+    if (q[0] < 0) q[0] = 0; if (q[1] < 0) q[1] = 0;
+    if (q[0] + q[2] > W) q[2] = W - q[0]; if (q[1] + q[3] > H) q[3] = H - q[1];
+    uint8_t *px = malloc((size_t)q[2] * q[3] * 4), *o = malloc((size_t)q[2] * q[3] * 4);
+    if (!px || !o) { free(px); free(o); return; }
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadBuffer(top_first ? GL_COLOR_ATTACHMENT0_ : GL_BACK);
+    glReadPixels(q[0], top_first ? q[1] : H - q[1] - q[3], q[2], q[3], 0x1908 /* RGBA */, GL_UNSIGNED_BYTE, px);
+    for (int y = 0; y < q[3]; y++) memcpy(o + (size_t)y * q[2] * 4, px + (size_t)(top_first ? y : q[3] - 1 - y) * q[2] * 4, (size_t)q[2] * 4);
+    free(px);
+    shots_give(o, q[2], q[3], 0);
+}
 static void menu_gl_draw(int W, int H) {
     MenuDraw d;
+    memset(&d, 0, sizeof d);
     if (g_mg.state < 0 || !menu_enabled() || W <= 0 || H <= 0) return;
-    if (!menu_frame(W, H, &d) || !d.nidx || !d.nvtx) return;
+    const int keep = shots_wanted();
+    if (!menu_frame(W, H, &d) || !d.nidx || !d.nvtx) { if (!keep) return; d.ncmd = 0; }
     HGLRC main_rc = wglGetCurrentContext();
     if (!g_mg.state && !mg_init(main_rc)) return;
     void *picture = glFenceSync(0x9117 /* SYNC_GPU_COMMANDS_COMPLETE */, 0);
@@ -132,7 +159,7 @@ static void menu_gl_draw(int W, int H) {
     if (!wglMakeCurrent(g_dc, g_mg.rc)) { glDeleteSync(picture); return; }
     glWaitSync(picture, 0, 0xFFFFFFFFFFFFFFFFull);
     glDeleteSync(picture);
-    mg_font();
+    if (d.nvtx) mg_font();
     glNamedBufferData(g_mg.vbo, (ptrdiff_t)d.nvtx * 20, d.vtx, 0x88E0 /* STREAM_DRAW */);
     glNamedBufferData(g_mg.ibo, (ptrdiff_t)d.nidx * 2, d.idx, 0x88E0);
     int top_first = g_dx.state == 1 && g_dx.tex;  /* the DXGI picture: rows top first (the window's: bottom first) */
@@ -141,6 +168,7 @@ static void menu_gl_draw(int W, int H) {
         glBindFramebuffer(GL_FRAMEBUFFER_, g_mg.dxfbo);
         if (g_mg.dxtex != g_dx.tex) { glFramebufferTexture(GL_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0_, g_dx.tex, 0); g_mg.dxtex = g_dx.tex; }
     } else glBindFramebuffer(GL_FRAMEBUFFER_, 0);
+    if (keep) mg_keep(W, H, top_first);
     glViewport(0, 0, W, H);
     glEnable(GL_BLEND);
     g_mg.blend(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);

@@ -73,14 +73,29 @@ static const int g_kb_3dworld[24][KB_KEYS] = {
     {VK_RETURN}, {VK_SPACE, VK_BACK, 'B'}, {'X', 'M'}, {VK_LBUTTON, 'Y', 'R'}, {'G'}, {'F'}, {'Q'}, {'E'}, {VK_CONTROL, 'Z'}, {VK_RBUTTON, 'C'},
     {VK_ESCAPE, VK_OEM_PLUS, VK_ADD}, {VK_OEM_MINUS, VK_SUBTRACT}, {VK_NUMPAD4}, {VK_NUMPAD8}, {VK_NUMPAD6}, {VK_NUMPAD2},
     {'A', VK_LEFT}, {'W', VK_UP}, {'D', VK_RIGHT}, {'S', VK_DOWN}, {'J'}, {'I'}, {'L'}, {'K'}};
+/* Super Mario RPG (user, 2027-01-01: "make it default to space"): B jumps and is "Back", + opens the menu. Esc is the menu, and "Back" wherever
+ * the game shows that (nnhid.c esc_goes). The mouse buttons talk / attack and jump / go back. */
+static const int g_kb_rpg[24][KB_KEYS] = {
+    {VK_RETURN, VK_LBUTTON}, {VK_SPACE, VK_BACK, VK_RBUTTON}, {'X', 'T'}, {'Y', 'R'}, {'G'}, {'F'}, {'Q'}, {'E'}, {'Z'}, {'C'},
+    {VK_ESCAPE, VK_OEM_PLUS, VK_ADD}, {VK_OEM_MINUS, VK_SUBTRACT}, {VK_NUMPAD4}, {VK_NUMPAD8}, {VK_NUMPAD6}, {VK_NUMPAD2},
+    {'A', VK_LEFT}, {'W', VK_UP}, {'D', VK_RIGHT}, {'S', VK_DOWN}, {'J'}, {'I'}, {'L'}, {'K'}};
+/* Miitopia: nobody jumps there, so the space bar stays "OK" and Esc "Back"; the mouse buttons are the same two. */
+static const int g_kb_miitopia[24][KB_KEYS] = {
+    {VK_RETURN, VK_SPACE, VK_LBUTTON}, {VK_ESCAPE, VK_BACK, VK_RBUTTON}, {'X', 'M'}, {'Y', 'R'}, {'G'}, {'F'}, {'Q'}, {'E'}, {'Z'}, {'C'},
+    {VK_OEM_PLUS, VK_ADD}, {VK_OEM_MINUS, VK_SUBTRACT}, {VK_NUMPAD4}, {VK_NUMPAD8}, {VK_NUMPAD6}, {VK_NUMPAD2},
+    {'A', VK_LEFT}, {'W', VK_UP}, {'D', VK_RIGHT}, {'S', VK_DOWN}, {'J'}, {'I'}, {'L'}, {'K'}};
 static int is_3dworld(void) { return g_main.text_size == 0x9c4a90; }      /* 1.2.2 */
-static const int (*kb_def(void))[KB_KEYS] { return is_3dworld() ? g_kb_3dworld : g_kb_default; }
+static int is_rpg(void) { return g_main.text_size == 0x2323df8; }         /* 1.0.1 */
+static int is_miitopia(void) { return g_main.text_size == 0xcaf9e0; }
+static const int (*kb_def(void))[KB_KEYS] { return is_3dworld() ? g_kb_3dworld : is_rpg() ? g_kb_rpg : is_miitopia() ? g_kb_miitopia : g_kb_default; }
 /* What a target does, for the Controls page ("" = not known for this game). */
 const char *nnpad_target_hint(int t) {
     static const char *const w3d[24] = {"OK, jump", "Jump, back", "Dash, attack", "Dash, attack, pick up", "", "", "Reset camera", "Touch cursor", "Crouch", "Crouch", "Pause", "Map", "amiibo", "Item in reserve", "", "Snapshot mode",
         "Move", "Move", "Move", "Move", "Camera", "Camera", "Camera", "Camera"};
     static const char *const any[24] = {"OK", "Back"};
-    const char *s = t < 0 || t >= 24 ? NULL : is_3dworld() ? w3d[t] : any[t];
+    static const char *const rpg[24] = {"OK, talk, attack", "Jump, back", "Items", "Special moves", "", "", "Previous", "Next", "", "", "Menu", "", "", "", "", "", "Move", "Move", "Move", "Move"};
+    static const char *const mii[24] = {"OK, talk", "Back", "Menu", "", "", "", "Previous", "Next", "", "", "", "", "", "", "", "", "Move", "Move", "Move", "Move"};
+    const char *s = t < 0 || t >= 24 ? NULL : is_3dworld() ? w3d[t] : is_rpg() ? rpg[t] : is_miitopia() ? mii[t] : any[t];
     return s ? s : "";
 }
 /* The single keys of earlier versions (the default file wrote RSTICK_* = none, the settings menu F T H G): a [keyboard]
@@ -193,6 +208,7 @@ static int parse_vk(const char *t) {
     if (b[0] == '0' && (b[1] == 'x' || b[1] == 'X')) return (int)strtol(b, NULL, 16);
     return 0;
 }
+int nnpad_vk_parse(const char *t) { return parse_vk(t); }      /* a key's name as written in the files (gfx_options.c) */
 static int parse_bool(const char *v) { return !(_stricmp(v, "off") && _stricmp(v, "0") && _stricmp(v, "no") && _stricmp(v, "false")) ? 0 : 1; }
 
 static DevCfg *cfg_find(Cfg *c, const char *guid, int create) {
@@ -337,7 +353,7 @@ static void cfg_load(int first) {                 /* lock held */
         if (!used) { n.kb_vk[4][0] = 'G'; n.kb_vk[5][0] = 'F'; }
     }
     /* a game with keys of its own: a file that still holds the common ones (written before there were any, or just now) gets them */
-    int own = is_3dworld() && n.kb_scheme != 3 && !memcmp(n.kb_vk, g_kb_default, sizeof n.kb_vk);
+    int own = kb_def() != g_kb_default && n.kb_scheme != 3 && !memcmp(n.kb_vk, g_kb_default, sizeof n.kb_vk);
     if (own) memcpy(n.kb_vk, kb_def(), sizeof n.kb_vk);
     strcpy(n.path, g_cfg.path);
     n.mtime = mt;
@@ -1411,6 +1427,15 @@ int nnpad_selftest(const NnHidHooks *h) {
         check(a && !g_cfg.kb_vk[6][0] && !nnpad_kb_uses(VK_RETURN), "keyboard: a key taken from another button leaves it, which gets the old key when it has no other");
         nnpad_kb_reset_all();
         check(!memcmp(g_cfg.kb_vk, kb_def(), sizeof g_cfg.kb_vk), "keyboard: back to the default");
+        const int (*const all[4])[KB_KEYS] = {g_kb_default, g_kb_3dworld, g_kb_rpg, g_kb_miitopia};
+        int once = 1;
+        for (int t = 0; t < 4; t++) {
+            uint8_t seen[256] = {0};
+            for (int i = 0; i < 24; i++) for (int k = 0; k < KB_KEYS; k++) { int vk = all[t][i][k]; if (vk && seen[vk & 255]++) { once = 0; printf("  keys of game %d: 0x%02X stands twice\n", t, vk); } }
+            for (int vk = VK_F1; vk < VK_F1 + 12; vk++) once &= !seen[vk];
+            once &= !seen[VK_TAB];
+        }
+        check(once, "keyboard: no game's default keys hold one twice, or one of the program's own");
     }
 
     /* ---- clean up */
@@ -1454,6 +1479,7 @@ static void vk_show(int vk, char *o, int n) {        /* as a person reads it: "L
     nnpad_vk_name(vk, o, n);
     for (int i = 1; o[0] && o[i]; i++) if (o[i] >= 'A' && o[i] <= 'Z') o[i] += 32;
 }
+void nnpad_vk_show(int vk, char *o, int n) { vk_show(vk, o, n); }
 void nnpad_kb_text(int idx, char *o, int n) {         /* all keys of a target, as shown: "Enter / Space" */
     char nm[24];
     int at = 0;

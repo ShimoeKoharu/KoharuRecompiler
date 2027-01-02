@@ -55,7 +55,7 @@ LAUNCHER = 'TomodachiLauncher.exe'
 BNTX_PNG = 'bntx_png.exe'                 # tools/extract/bntx_png.c: the launcher's logo out of the game's texture archive
 # what step_stage copies into build/work: (repository folder, folder in work, only files ending with)
 STAGE_PLAN = [('runtime', '', None), ('tools/lifter', '', None), ('tools/nro', 'ro_study', '.py'), ('tools/audit', 'tools_audit', '.py'),
-              ('fighter_sdk', 'fighter_sdk', None), ('third_party/fidelityfx', 'ffx', None)]
+              ('fighter_sdk', 'fighter_sdk', None), ('third_party/fidelityfx', 'ffx', None), ('third_party/stb', 'stb', None)]
 # files the build writes that may sit in a source folder of an in-tree build (all ignored by git): not part of the tree
 GENERATED_NAMES = {'sdklift_gen.c', 'sdkdata.c', 'sdklift_install.h', 'zstd_gen.c', 'nro_registry.c', 'fake_whitelist.h', 'fake_openlist.h',
                    'difftest_gen.c', 'eh_tests.h', 'quad_tests.h', 'sdktest_data.h', 'imports_all.txt', 'sdklift_report.txt'}
@@ -1038,7 +1038,8 @@ def prepare_shaders(cx):
         return
     shutil.copy2(exe, play)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('RECOMP_', 'SSBU_', 'TOMO_'))}
-    env.update(SSBU_ROMFS=cx.state['dump']['romfs'], SSBU_USERDATA=os.path.join(cx.build, 'userdata'),
+    cx.g.adopt()
+    env.update(cx.g.env(), SSBU_ROMFS=cx.state['dump']['romfs'],
                SSBU_SHOW='0', SSBU_VOLUME='0', TOMO_PREPARE_ONLY='1')
     os.makedirs(env['SSBU_USERDATA'], exist_ok=True)
     say('  shaders: compiling every shader of the game for your graphics card now (10-30 minutes, once), so the game starts quickly')

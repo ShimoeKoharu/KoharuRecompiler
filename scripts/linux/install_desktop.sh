@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Adds a built game to your application menu, your desktop and this folder, with its picture: a desktop entry in ~/.local/share/applications that
 # starts the native Linux build. The saves and the output of the last start (last_run.log) are in the game's data folder:
-# ~/.local/share/tomodachi-recomp, or ~/.local/share/koharu-recompiler/<game>. Inside a distrobox container (Steam Deck) the entry starts the game in it.
+# ~/.local/share/koharu/<game>. Inside a distrobox container (Steam Deck) the entry starts the game in it.
 #
 #   scripts/linux/install_desktop.sh [--game <id>]   install (again); without --game Tomodachi Life (scripts/games.py lists the games)
 #   ... --folder-only   only the one in this folder
@@ -27,6 +27,7 @@ field() { python3 "$REPO/scripts/games.py" --field "$GAME" "$1"; }
 if [ "$DO" = moved ]; then
     for GAME in $(python3 "$REPO/scripts/games.py" | cut -d' ' -f1); do
         l="$(field data)/launch.sh"
+        [ -f "$l" ] || l="$(field old)/launch.sh"      # (older versions' place)
         [ -f "$l" ] || continue
         old="$(sed -n 's/^exec .*"\(\/.*\)\/play\.sh" .*/\1/p' "$l")"
         { [ -n "$old" ] && [ "$old" != "$REPO" ] && [ ! -e "$old/play.sh" ]; } || continue      # (another copy that is still there keeps its entry)
@@ -36,20 +37,23 @@ if [ "$DO" = moved ]; then
     exit 0
 fi
 
-DATA="$(field data)" && ID="$(field app)" && NAME="$(field short)" && LONG="$(field name)" && BUILD="$(field build)" || exit 2
+DATA="$(field data)" && ID="$(field app)" && NAME="$(field short)" && LONG="$(field name)" && BUILD="$(field build)" && OLD="$(field old)" || exit 2
 ENTRY="$APPS/$ID.desktop"
+old_scripts() { rm -f "${OLD:?}/launch.sh" "${OLD:?}/update_app.sh"; rmdir "$OLD" "$(dirname "$OLD")/koharu-recompiler" 2>/dev/null || true; }      # nothing starts them now
 FILE="$NAME.desktop"
 DESK="$(command -v xdg-user-dir >/dev/null && xdg-user-dir DESKTOP || echo "$HOME/Desktop")"
 { [ -d "$DESK" ] && [ "$(realpath "$DESK")" != "$(realpath "$HOME")" ]; } || DESK=""      # no desktop folder: none made
 
 if [ "$DO" = remove ]; then
     rm -f "$ENTRY" "$DATA/launch.sh" "$DATA/update_app.sh" "${REPO:?}/${FILE:?}"
+    old_scripts
     [ -z "$DESK" ] || rm -f "${DESK:?}/${FILE:?}"
     echo "removed $ENTRY (saves in $DATA/userdata are kept)"
     exit 0
 fi
 [ -x "$BUILD/work/tomodachi_native" ] || { echo "no Linux build in $BUILD: run scripts/linux/install.sh first" >&2; exit 1; }
 
+python3 "$REPO/scripts/games.py" --adopt "$GAME" || true
 mkdir -p "$DATA"
 PLAY="\"$REPO/play.sh\""
 [ "$GAME" = tomodachi ] || PLAY="$PLAY --game $GAME"
@@ -80,4 +84,5 @@ Exec=\"$DATA/update_app.sh\""
 fi
 [ "$DO" = all ] || [ -z "$DESK" ] || [ -f "$DESK/$FILE" ] || DESK=""
 [ -z "$DESK" ] || make "$DESK/$FILE"
+old_scripts
 echo "installed $ENTRY${DESK:+ and $DESK/$FILE}"

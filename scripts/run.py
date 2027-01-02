@@ -5,11 +5,11 @@
     python scripts/run.py --direct            the game without the launcher, until you quit (the log in <build>\\logs)
     python scripts/run.py --direct --userdata <folder> --seconds 60     a test run with a save folder you can lose
 
-The install location is <repo>\\build or the folder chosen in the installer window (build_location.txt). The saves are in
-<build>\\userdata (the launcher's SAVE DATA backs them up into <build>\\saves).
+The install location is <repo>\\build or the folder chosen in the installer window (build_location.txt). The saves, the keys and
+PC Settings are in the player's own folder, games.py home(): %APPDATA%\\koharu, a folder for each game in it.
 
 Linux (./play.sh runs this): the game of <repo>/build-linux (setup.py --target linux) on Vulkan, its output in the terminal,
-the saves in ~/.local/share/tomodachi-recomp/userdata.
+the saves in ~/.local/share/koharu/<game>/userdata.
 """
 import argparse
 import json
@@ -94,7 +94,10 @@ def main_linux(a, g):
     env = {k: v for k, v in os.environ.items() if not k.startswith(('RECOMP_', 'SSBU_'))}
     env['SSBU_ROMFS'] = state['dump']['romfs']
     env['KOHARU_GAME_NAME'] = g.name
-    env['SSBU_USERDATA'] = os.path.abspath(a.userdata or os.path.join(g.data_dir(), 'userdata'))
+    if not a.userdata:
+        for line in g.adopt():
+            print(line)
+    env.update(g.env(a.userdata))
     env['SDL_APP_ID'] = g.app_id()         # the window belongs to install_desktop.sh's menu entry: its name and picture in the taskbar
     env['SSBU_RENDERER'] = 'vk'                    # (the OpenGL renderer is Windows only)
     env['SSBU_OS_CONSOLE_CORES'] = '1'
@@ -116,7 +119,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--direct', action='store_true', help='start the game itself, not the launcher')
     ap.add_argument('--build', help='build folder (default: the install location of build_location.txt, else <repo>/build)')
-    ap.add_argument('--userdata', help='the save folder (default <build>\\userdata, the launcher\'s)')
+    ap.add_argument('--userdata', help='the save folder (default: the game\'s own, games.py data_dir)')
     ap.add_argument('--seconds', type=int, default=0, help='stop after this many seconds (0 = play until you quit)')
     ap.add_argument('--env', action='append', default=[], help='NAME=VALUE for the game, may be repeated')
     games.add_option(ap)
@@ -146,7 +149,10 @@ def main():
         romfs = os.path.join(build, 'dump', 'romfs')       # the folder was moved: state.json still names the old place
     env['SSBU_ROMFS'] = romfs
     env['KOHARU_GAME_NAME'] = g.name
-    env['SSBU_USERDATA'] = os.path.abspath(a.userdata or os.path.join(build, 'userdata'))
+    if not a.userdata:
+        for line in g.adopt():
+            print(line)
+    env.update(g.env(a.userdata))
     env['SSBU_OS_CONSOLE_CORES'] = '1'
     env['SSBU_KEYBOARD_PLAYER'] = '1'
     if os.path.isdir(os.path.join(build, 'sysdata', 'fonts')):

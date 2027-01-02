@@ -10,6 +10,7 @@
  * in a ring of NSLOT + 1 (a buffer is written again only after its command buffer has certainly finished). */
 #include "menu.h"
 #include "menu_spv.h"
+#include "shots.h"
 
 #define MU_RING (NSLOT + 1)
 #define vkQueueWaitIdle_() vkDeviceWaitIdle(V.device)      /* rare: a buffer grows, the format changes, the test picture is read */
@@ -21,7 +22,8 @@ static struct {
     VkSwapchainKHR views_sc; VkImageView views[16];
     VkBuffer vb[MU_RING], ib[MU_RING]; VMem vbm[MU_RING], ibm[MU_RING]; uint64_t vcap[MU_RING], icap[MU_RING]; int ring;
     VkBuffer shot; VMem shot_mem; int shot_pending, shot_w, shot_h; char shot_path[300];
-    LONG64 frames;
+    LONG64 frames, stage_at;
+    VkBuffer keep; VMem keep_mem; int keep_w, keep_h, keep_age;      /* the screenshot key's picture */
 } g_mu;
 
 const char *nvn_vk_device_name(void) { return V.props.deviceName; }
@@ -103,7 +105,7 @@ static void mu_font(void) {                        /* the atlas, uploaded once i
     if (!px || w <= 0 || h <= 0) return;
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     VkMemoryRequirements rq;
-    ci.imageType = VK_IMAGE_TYPE_2D; ci.format = VK_FORMAT_R8G8B8A8_UNORM; ci.extent.width = (uint32_t)w; ci.extent.height = (uint32_t)h; ci.extent.depth = 1;
+    ci.imageType = VK_IMAGE_TYPE_2D; ci.format = g_mu.fmt == VK_FORMAT_B8G8R8A8_SRGB || g_mu.fmt == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM; ci.extent.width = (uint32_t)w; ci.extent.height = (uint32_t)h; ci.extent.depth = 1;
     ci.mipLevels = 1; ci.arrayLayers = 1; ci.samples = VK_SAMPLE_COUNT_1_BIT; ci.tiling = VK_IMAGE_TILING_OPTIMAL;
     ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT; ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VKC(vkCreateImage(V.device, &ci, NULL, &g_mu.font));
@@ -132,6 +134,51 @@ static void mu_font(void) {                        /* the atlas, uploaded once i
     vkUpdateDescriptorSets(V.device, 1, &wr, 0, NULL);
     g_mu.font_ok = 1;
     printf("menu: font atlas %dx%d uploaded\n", w, h);
+}
+static void mu_font_part(void) {                   /* a part of the atlas again: a screenshot's small copy */
+    int q[4];
+    if (g_mu.font_stage && g_mu.frames > g_mu.stage_at + 60) { vkQueueWaitIdle_(); vkDestroyBuffer(V.device, g_mu.font_stage, NULL); vmem_free(g_mu.font_stage_mem); g_mu.font_stage = NULL; }
+    if (!g_mu.font_ok || !menu_font_changed(q)) return;
+    int w = 0, h = 0;
+    const unsigned char *px = menu_font_rgba(&w, &h);
+    if (g_mu.font_stage) { vkQueueWaitIdle_(); vkDestroyBuffer(V.device, g_mu.font_stage, NULL); vmem_free(g_mu.font_stage_mem); }
+    g_mu.font_stage = vbuf_new((uint64_t)q[2] * q[3] * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &g_mu.font_stage_mem);
+    g_mu.stage_at = g_mu.frames;
+    for (int y = 0; y < q[3]; y++) memcpy((char *)g_mu.font_stage_mem.map + (size_t)y * q[2] * 4, px + ((size_t)(q[1] + y) * w + q[0]) * 4, (size_t)q[2] * 4);
+    image_barrier(g_mu.font, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkBufferImageCopy cp;
+    memset(&cp, 0, sizeof cp);
+    cp.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; cp.imageSubresource.layerCount = 1;
+    cp.imageOffset.x = q[0]; cp.imageOffset.y = q[1]; cp.imageExtent.width = (uint32_t)q[2]; cp.imageExtent.height = (uint32_t)q[3]; cp.imageExtent.depth = 1;
+    vkCmdCopyBufferToImage(R.cmd, g_mu.font_stage, g_mu.font, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    image_barrier(g_mu.font, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+/* The screenshot key (shots.c): the window's picture as it is before the menu and its messages are drawn on it, without the black bars. Copied here, read a few
+ * pictures later, when those commands are certainly done (no wait, so no hitch), and written by a thread. */
+static void mu_keep(uint32_t index) {
+    if (g_mu.keep && ++g_mu.keep_age > MU_RING + 8) {
+        const int w = g_mu.keep_w, h = g_mu.keep_h;
+        uint8_t *px = malloc((size_t)w * h * 4);
+        if (px) { memcpy(px, g_mu.keep_mem.map, (size_t)w * h * 4); shots_give(px, w, h, V.format.format == VK_FORMAT_B8G8R8A8_UNORM || V.format.format == VK_FORMAT_B8G8R8A8_SRGB); }
+        vkDestroyBuffer(V.device, g_mu.keep, NULL); vmem_free(g_mu.keep_mem); g_mu.keep = NULL;
+    }
+    if (g_mu.keep || !shots_wanted()) return;
+    if (!g_mu_shot_src) { printf("screenshot: this driver's window pictures cannot be read back\n"); fflush(stdout); menu_popup("Screenshot", "This graphics driver does not allow it."); return; }
+    void display_fit(int sw, int sh, int dw, int dh, int out[4]);
+    int d4[4];
+    display_fit(16, 9, (int)V.extent.width, (int)V.extent.height, d4);
+    if (d4[0] < 0) d4[0] = 0; if (d4[1] < 0) d4[1] = 0;
+    if (d4[0] + d4[2] > (int)V.extent.width) d4[2] = (int)V.extent.width - d4[0];
+    if (d4[1] + d4[3] > (int)V.extent.height) d4[3] = (int)V.extent.height - d4[1];
+    g_mu.keep = vbuf_new((uint64_t)d4[2] * d4[3] * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &g_mu.keep_mem);
+    g_mu.keep_w = d4[2]; g_mu.keep_h = d4[3]; g_mu.keep_age = 0;
+    image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy cp;
+    memset(&cp, 0, sizeof cp);
+    cp.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; cp.imageSubresource.layerCount = 1;
+    cp.imageOffset.x = d4[0]; cp.imageOffset.y = d4[1]; cp.imageExtent.width = (uint32_t)d4[2]; cp.imageExtent.height = (uint32_t)d4[3]; cp.imageExtent.depth = 1;
+    vkCmdCopyImageToBuffer(R.cmd, V.images[index], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_mu.keep, 1, &cp);
+    image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 }
 static VkImageView mu_view(uint32_t index) {
     if (g_mu.views_sc != V.swapchain) { for (int i = 0; i < 16; i++) if (g_mu.views[i]) { vkDestroyImageView(V.device, g_mu.views[i], NULL); g_mu.views[i] = NULL; } g_mu.views_sc = V.swapchain; }
@@ -170,13 +217,16 @@ static void mu_shot_write(void) {
     menu_shot_done(g_mu.shot_path, w, h, ok);
 }
 static void menu_vk_draw(uint32_t index) {
+    mu_keep(index);
     if (!menu_enabled() || g_mu.failed) return;
     mu_shot_write();
     MenuDraw d;
+    menu_linear(V.format.format == VK_FORMAT_B8G8R8A8_SRGB || V.format.format == VK_FORMAT_R8G8B8A8_SRGB);
     if (!menu_frame((int)V.extent.width, (int)V.extent.height, &d) || !d.nidx || !d.nvtx) return;
     VkFormat fmt = V.format.format;
     mu_pipeline(fmt);
     mu_font();
+    mu_font_part();
     VkImageView view = mu_view(index);
     if (!g_mu.font_ok || !view) return;
     int r = g_mu.ring = (g_mu.ring + 1) % MU_RING;

@@ -40,6 +40,10 @@ void gfx_ff_set(int n) { gfx_options(); g_gfx_ff = n < 2 ? 2 : n > 4 ? 4 : n; }
 static int g_gfx_mouse;                             /* mouse = off 0 | on 1: the mouse steers the game's hand (nnhid.c mouse_poll); user 2026-10-30: off by default */
 int gfx_mouse(void) { gfx_options(); return g_gfx_mouse; }
 static int g_gfx_fast_menus;                        /* fast_menus = off 0 | on 1: the fast-forward clock at 2x on loading screens and in menus (tomo.c) */
+static int g_gfx_shot_key = VK_F1 + 9;              /* screenshot_key = a key's name (F10) | none: the picture goes into the game's screenshots folder (shots.c) */
+int nnpad_vk_parse(const char *name); void nnpad_vk_name(int vk, char *o, int n);      /* nnpad_sdl.c */
+int gfx_shot_key(void) { gfx_options(); return g_gfx_shot_key; }
+void gfx_shot_key_set(int vk) { char t[24]; gfx_options(); g_gfx_shot_key = vk; nnpad_vk_name(vk, t, sizeof t); gfx_ini_set("screenshot_key", t); }
 int gfx_fast_menus(void) { gfx_options(); return g_gfx_fast_menus; }
 void gfx_fast_menus_set(int on) { gfx_options(); g_gfx_fast_menus = on != 0; }
 static int g_gfx_upscaler = 1, g_gfx_fg; static float g_gfx_sharp;      /* nvn_vk_post.c; all three can change while the game runs */
@@ -68,13 +72,16 @@ static const char *const k_default_ini =
 "\r\n"
 "; window = windowed | borderless | fullscreen\r\n"
 ";   windowed:   a normal window with the client size below.\r\n"
-";   borderless: no frame, covers the monitor the window is on (the desktop keeps its resolution).\r\n"
-";   fullscreen: as borderless, and always on top. (Exclusive fullscreen with a mode change is not implemented.)\r\n"
+";   borderless: fills the monitor the window is on, over the taskbar (the desktop keeps its resolution).\r\n"
+";   fullscreen: the same, and always on top. (Exclusive fullscreen with a mode change is not implemented.)\r\n"
 ";   F11 switches between the window and a borderless window over the monitor at any time. The picture keeps its 16:9\r\n"
 ";   shape: the window resizes in 16:9, and other shapes (maximized, another monitor) get black bars.\r\n"
 "window = windowed\r\n"
 "width = 1280\r\n"
 "height = 720\r\n"
+"\r\n"
+"; screenshot_key = F10 | another key's name, as in controllers.ini | none      (the picture goes into the game's screenshots folder)\r\n"
+"screenshot_key = F10\r\n"
 "\r\n"
 "; vsync = auto | display | clock | off | on | mailbox      (Vulkan)\r\n"
 ";   auto:    the refresh rate of the monitor is measured at start. 60, 120, 240 Hz (within 1.1 %: 59.94, 119.88 too):\r\n"
@@ -324,6 +331,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "frame_generation")) g_gfx_fg = !_stricmp(val, "on") || !strcmp(val, "1");
         else if (!_stricmp(key, "mouse")) g_gfx_mouse = !_stricmp(val, "on") || !strcmp(val, "1");
         else if (!_stricmp(key, "fast_menus")) g_gfx_fast_menus = !_stricmp(val, "on") || !strcmp(val, "1");
+        else if (!_stricmp(key, "screenshot_key")) { int v = nnpad_vk_parse(val); g_gfx_shot_key = v > 0 && v < 256 ? v : 0; }
         else if (!_stricmp(key, "widescreen")) g_gfx_wide = !_stricmp(val, "auto") ? -1.0f : 0.0f;      /* (an old 21:9 / 32:9: 16:9) */
         else if (!_stricmp(key, "stats_overlay")) g_gfx_stats = !_stricmp(val, "on") || !strcmp(val, "1");      /* U1 (menu.cpp, F2) */
         else if (!_stricmp(key, "menu")) g_gfx_menu = !_stricmp(val, "on") || !strcmp(val, "1");      /* U1 (menu.cpp) */

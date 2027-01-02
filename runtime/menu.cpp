@@ -56,6 +56,9 @@ extern "C" uint32_t net_match_host(void);      /* net_relay.c / net_off.c: the m
 extern "C" {
 #include "gfx_options.h"
 #include "menu.h"
+#include "shots.h"
+#include "menu_logo.h"
+void nnpad_vk_show(int vk, char *o, int n);
 #include "nnpad.h"
 uint64_t nnhid_preview(int id, int st[4]); void nnhid_kb_player_refresh(void); int nnhid_kb_player(void);      /* nnhid.c */
 void nnhid_test_key(int vk); long nnhid_test_result(uint64_t *buttons); int nnpad_kb_default(int idx);
@@ -163,6 +166,8 @@ extern "C" int menu_wndproc(void *hwnd, unsigned m, uintptr_t w, intptr_t l) {
     (void)hwnd;
     if (!menu_enabled()) return 0;
     if (m == WM_KEYDOWN && w == VK_F1) { if (!(l & (1 << 30))) menu_request_toggle(); return 1; }
+    if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN) && (int)w == shots_key() && w && g_capture < 0 && !(m == WM_SYSKEYDOWN && (l & (1 << 29)))) { if (!(l & (1 << 30))) shots_request(); return 1; }      /* (F10 comes as a system key; with Alt it is not ours) */
+    if (m == WM_SYSKEYDOWN && w == VK_F10 && g_open) { q_push(EV_KEY, (int)w, 1); return 1; }
     if (m == WM_KEYDOWN && w == VK_F2) { if (!(l & (1 << 30))) InterlockedIncrement(&g_stats_req); return 1; }      /* the stats overlay */
     if (!g_open || osk_active()) return 0;
     switch (m) {
@@ -236,6 +241,7 @@ static bool SDLCALL menu_sdl_watch(void *user, SDL_Event *e) {
         if (down && (e->key.scancode == SDL_SCANCODE_F1 || e->key.scancode == SDL_SCANCODE_AC_BACK)) { if (!e->key.repeat) menu_request_toggle(); return true; }      /* AC_BACK: Android's Back */
         if (down && e->key.scancode == SDL_SCANCODE_F2) { if (!e->key.repeat) InterlockedIncrement(&g_stats_req); return true; }      /* the stats overlay */
         int vk = sdl_vk(e->key.scancode);
+        if (down && vk && vk == shots_key() && g_capture < 0) { if (!e->key.repeat) shots_request(); return true; }
         if (osk_up()) {                              /* the keyboard takes these as display.c's window procedure hands them on Windows */
             if (down && vk == VK_BACK) osk_key(WM_CHAR, 8);
             else if (down && vk == VK_RETURN) osk_key(WM_CHAR, 13);
@@ -481,10 +487,31 @@ static void dlc_save(void) {
 /* ------------------------------------------------------------------ the ImGui side */
 static int g_im_ready, g_section, g_section_req = -1;
 static ImFont *g_ft_title, *g_ft_row, *g_ft_small;      /* the game-styled screen (draw_tomo) */
-static int g_have_keys;
+struct AtlasR {                                /* a place of our own in the font atlas: the logo, the small screenshots */
+    int x, y, w, h;
+    ImVec2 a(void) const;
+    ImVec2 b(void) const;
+};
+static AtlasR g_logo_r, g_pic_r[SHOTS_SLOTS];
 static float g_base_h;
 static unsigned char *g_font_px;
 static int g_font_w, g_font_h;
+ImVec2 AtlasR::a(void) const { return ImVec2(((float)x + 0.5f) / (float)g_font_w, ((float)y + 0.5f) / (float)g_font_h); }
+ImVec2 AtlasR::b(void) const { return ImVec2(((float)(x + w) - 0.5f) / (float)g_font_w, ((float)(y + h) - 0.5f) / (float)g_font_h); }
+static int g_font_dirty[4], g_font_new;        /* x y w h changed since the renderer took the atlas */
+extern "C" int menu_font_changed(int r[4]) { if (!g_font_new) return 0; memcpy(r, g_font_dirty, sizeof g_font_dirty); g_font_new = 0; return 1; }
+static void atlas_put(const AtlasR &r, const uint8_t *px) {
+    for (int y = 0; y < r.h; y++) memcpy(g_font_px + ((size_t)(r.y + y) * (size_t)g_font_w + (size_t)r.x) * 4, px + (size_t)y * (size_t)r.w * 4, (size_t)r.w * 4);
+    int *d = g_font_dirty, x0 = r.x, y0 = r.y, x1 = r.x + r.w, y1 = r.y + r.h;
+    if (g_font_new) { if (d[0] < x0) x0 = d[0]; if (d[1] < y0) y0 = d[1]; if (d[0] + d[2] > x1) x1 = d[0] + d[2]; if (d[1] + d[3] > y1) y1 = d[1] + d[3]; }
+    d[0] = x0; d[1] = y0; d[2] = x1 - x0; d[3] = y1 - y0; g_font_new = 1;
+}
+static int pic_get(int slot, const char *name) {      /* 1: the screenshot is in its place of the atlas */
+    int st = 0;
+    uint8_t *px = shots_small(slot, name, g_pic_r[slot].w, g_pic_r[slot].h, &st);
+    if (px) { atlas_put(g_pic_r[slot], px); shots_drop_px(px); }
+    return st;
+}
 static ImVector<ImDrawVert> g_vtx;
 static ImVector<ImDrawIdx> g_idx;
 static ImVector<MenuCmd> g_cmd;
@@ -552,50 +579,35 @@ static void im_init(int h) {
     if (!f) { ImFontConfig c; c.SizePixels = px; io.Fonts->AddFontDefault(&c); }
     st.ScaleAllSizes(px / 15.0f);
     io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;      /* both passes draw with a base vertex: lists over 64K vertices */
-    {   /* the game-styled screen's fonts: the game's own (scripts/launcher_art.py writes them to ui\ beside the exe), else
-         * Windows' Arial Rounded; the button glyphs (A, B ...) of the game's key font are merged in */
-        static const ImWchar keys[] = {0xE0E0, 0xE0F0, 0};
-        static const char *const names[3] = {"seurat_eb.otf", "seurat_b.otf", "seurat_b.otf"};
-        static const float sizes[3] = {54, 38, 30};
+    {   /* the settings screen: the same font in its three sizes, baked for the screen so that it stays sharp in full screen too */
+        static const float sizes[3] = {58, 34, 30};
         ImFont **out[3] = {&g_ft_title, &g_ft_row, &g_ft_small};
-        float u = (float)h / 1080.0f;
+        float u2 = (float)h / 1080.0f;
 #ifdef _WIN32
-        if (GetSystemMetrics(SM_CYSCREEN) > h) u = (float)GetSystemMetrics(SM_CYSCREEN) / 1080.0f;      /* baked for the screen: sharp in full screen too */
-        char dir[MAX_PATH], path[MAX_PATH + 32], keyf[MAX_PATH + 32];
-        GetModuleFileNameA(NULL, dir, MAX_PATH);
-        if (strrchr(dir, '\\')) *strrchr(dir, '\\') = 0;
-        snprintf(keyf, sizeof keyf, "%s\\ui\\keys.ttf", dir);
-        g_have_keys = GetFileAttributesA(keyf) != INVALID_FILE_ATTRIBUTES;
-        for (int i = 0; i < 3; i++) {
-            snprintf(path, sizeof path, "%s\\ui\\%s", dir, names[i]);
-            if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) { UINT n = GetWindowsDirectoryA(path, MAX_PATH); snprintf(path + n, sizeof path - n, "\\Fonts\\ARLRDBD.TTF"); }
-            *out[i] = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES ? io.Fonts->AddFontFromFileTTF(path, sizes[i] * u) : NULL;
-            if (*out[i] && g_have_keys) { ImFontConfig m; m.MergeMode = true; io.Fonts->AddFontFromFileTTF(keyf, sizes[i] * u, &m, keys); }
-            if (i == 1) printf("menu: game-styled screen: font %s, button glyphs %s\n", *out[i] ? path : "(none)", g_have_keys ? "the game's" : "drawn");
-        }
-#else
-        /* Linux: ui/ in the working directory, build-linux/work; Android: SSBU_UI_DIR, beside the game's files */
-        const char *dir = getenv("SSBU_UI_DIR") ? getenv("SSBU_UI_DIR") : "ui";
-        char path[1200], keyf[1200];
-        snprintf(keyf, sizeof keyf, "%s/keys.ttf", dir);
-        FILE *probe = fopen(keyf, "rb");
-        g_have_keys = probe != NULL;
-        if (probe) fclose(probe);
-        for (int i = 0; i < 3; i++) {
-            snprintf(path, sizeof path, "%s/%s", dir, names[i]);
-            probe = fopen(path, "rb");
-            *out[i] = probe ? io.Fonts->AddFontFromFileTTF(path, sizes[i] * u) : NULL;
-            if (probe) fclose(probe);
-            if (*out[i] && g_have_keys) { ImFontConfig m; m.MergeMode = true; io.Fonts->AddFontFromFileTTF(keyf, sizes[i] * u, &m, keys); }
-            if (i == 1) printf("menu: game-styled screen: font %s, button glyphs %s\n", *out[i] ? path : "(none)", g_have_keys ? "the game's" : "drawn");
-        }
+        if (GetSystemMetrics(SM_CYSCREEN) > h) u2 = (float)GetSystemMetrics(SM_CYSCREEN) / 1080.0f;
 #endif
-        for (int i = 0; i < 3; i++) if (!*out[i]) *out[i] = io.Fonts->Fonts[0];
-        (void)u;
+        for (int i = 0; i < 3; i++) {
+            if (f) { *out[i] = io.Fonts->AddFontFromFileTTF(font, sizes[i] * u2); }
+            else { ImFontConfig c; c.SizePixels = sizes[i] * u2; *out[i] = io.Fonts->AddFontDefault(&c); }
+            if (!*out[i]) *out[i] = io.Fonts->Fonts[0];
+        }
     }
+    int logo_w = 0, logo_h = 0, rect[1 + SHOTS_SLOTS];
+    uint8_t *logo = shots_png(k_menu_logo, (int)sizeof k_menu_logo, &logo_w, &logo_h);
+    io.Fonts->TexDesiredWidth = 2048;
+    rect[0] = logo ? io.Fonts->AddCustomRectRegular(logo_w, logo_h) : -1;
+    for (int i = 0; i < SHOTS_SLOTS; i++) rect[1 + i] = i < SHOTS_SLOTS - 1 ? io.Fonts->AddCustomRectRegular(416, 234) : io.Fonts->AddCustomRectRegular(1408, 792);
     int bpp = 0;
     io.Fonts->GetTexDataAsRGBA32(&g_font_px, &g_font_w, &g_font_h, &bpp);
     io.Fonts->SetTexID((ImTextureID)1);
+    for (int i = 0; i <= SHOTS_SLOTS; i++) {
+        const ImFontAtlasCustomRect *c = rect[i] >= 0 ? io.Fonts->GetCustomRectByIndex(rect[i]) : NULL;
+        AtlasR &r = i ? g_pic_r[i - 1] : g_logo_r;
+        if (c && c->IsPacked()) { r.x = c->X; r.y = c->Y; r.w = c->Width; r.h = c->Height; }
+    }
+    if (logo && g_logo_r.w) atlas_put(g_logo_r, logo);
+    if (logo) shots_drop_px(logo);
+    g_font_new = 0;                            /* (the renderer takes the whole atlas the first time) */
     QueryPerformanceFrequency(&g_qpf);
     g_im_ready = 1;
     printf("menu: Dear ImGui %s ready: font %s %.0f px, atlas %dx%d\n", ImGui::GetVersion(), f ? font : "(built-in)", px, g_font_w, g_font_h);
@@ -727,7 +739,7 @@ static NnPadDev g_devs[16];
 static int g_ndev;
 static ULONGLONG g_devs_at;
 static void capture_cancel(const char *why) {
-    if (g_capture >= 0 || g_pcap >= 0) { printf("menu: rebinding of %s cancelled (%s)\n", nnpad_target_name(g_capture >= 0 ? g_capture : g_pcap), why); fflush(stdout); }
+    if (g_capture >= 0 || g_pcap >= 0) { printf("menu: rebinding of %s cancelled (%s)\n", g_capture == 99 ? "the screenshot key" : nnpad_target_name(g_capture >= 0 ? g_capture : g_pcap), why); fflush(stdout); }
     g_capture = -1;
     if (g_pcap >= 0) nnpad_capture_end();
     g_pcap = -1;
@@ -1658,9 +1670,10 @@ extern "C" int display_rate_choice(void);
 extern "C" void tomo_save_now(void);
 extern "C" int tomo_save_state(void);
 enum { T_SCREEN, T_SIZE, T_RES, T_CTRL, T_UPSCALE, T_SHARP, T_FRAMEGEN, T_WIDE, T_FPS, T_VSYNC, T_RENDER, T_VOLUME, T_LANG, T_FF, T_FASTM, T_MOUSE, T_SAVE, T_QUIT, T_N };
-enum { A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK };
+enum { A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK, A_PREV, A_NEXT, A_DELETE, A_FOLDER };      /* A_PREV, A_NEXT: another page */
 static int t_shown(int row) {
-    if (row == T_FPS && !display_rate_choice()) return 0;      /* the other games have one frame rate, their own */
+    if (row == T_CTRL) return 0;               /* (a page of its own) */
+    if ((row == T_FPS || row == T_FASTM || row == T_MOUSE || row == T_SAVE) && !display_rate_choice()) return 0;      /* Tomodachi Life's own (tomo.c): the others have one frame rate, and none of the rest */
 #ifdef __ANDROID__
     return row != T_SCREEN && row != T_SIZE && row != T_RENDER && row != T_MOUSE;      /* a handheld: no window, Vulkan only, no mouse */
 #else
@@ -1686,12 +1699,18 @@ static const char *const k_tlabel[T_N] = {"Screen", "Window size", "Resolution",
 #endif
     "Faster menus and loading", "Mouse controls", "Save now", "Quit to desktop"};
 static int g_t_ff;
-static int g_t_page;                           /* 0 PC Settings, 1 Controls (tc_*) */
+static int g_sh_big;
+static int g_t_page, g_t_tabs;                 /* 0 PC Settings, 1 Controls (tc_*), 2 Screenshots (sh_*); g_t_tabs: the three buttons at the top are chosen */
+static void t_page(int p);
+static void sh_act(int a); static void sh_delete(void); static void sh_ask_delete(void); static void sh_folder(void);
+static const char *const k_tabout[T_N] = {"Borderless and full screen both fill the monitor.", "The window's size, when it is a window.", "How sharp the 3D picture is drawn. Higher needs a faster graphics card.", "",
+    "Draws the 3D picture smaller and enlarges it: faster, nearly as sharp.", "Makes the finished picture crisper.", "Makes pictures in between, for monitors faster than the game.",
+    "Uses the whole width of an ultrawide monitor.", "60 looks smoother, 30 needs half the power.", "How pictures are timed to your monitor. Automatic suits most.", "Vulkan is right for nearly every graphics card.",
+    "", "The game's language.", "How fast the game runs while you hold Tab.", "Loading screens and menus run at twice the speed.", "The mouse moves the game's hand.", "Saves your island right now.", ""};
 static void tc_open(void);
+static void toast(const char *s);
 static void tc_act(int a);
 static const char *tc_device_name(void);
-static const uint32_t NAVY = 0x022240;
-
 static int classic(void) {
     static int c = -1;
     if (c < 0) { const char *e = getenv("SSBU_MENU_CLASSIC"); c = (e && atoi(e) > 0) || getenv("SSBU_MENU_TEST") || getenv("SSBU_MENU_ROOMS_TEST"); }
@@ -1771,13 +1790,25 @@ static void t_change(int r, int dir) {         /* dir -1 / +1: left / right; A c
 static void t_act(int a) {
     if (g_t_dlg) {                             /* "Quit Tomodachi Life?": Quit | Cancel */
         if (a == A_LEFT || a == A_RIGHT || a == A_UP || a == A_DOWN) g_t_dlg_sel ^= 1;
-        else if (a == A_OK && g_t_dlg_sel == 0) exit_game();
+        else if (a == A_OK && g_t_dlg_sel == 0) { if (g_t_dlg == 2) { g_t_dlg = 0; sh_delete(); } else exit_game(); }
         else g_t_dlg = 0;
         return;
     }
+    if (capturing()) { if (a == A_BACK) capture_cancel("Back"); return; }
+    if ((a == A_PREV || a == A_NEXT) && !g_sh_big) { t_page(g_t_page + (a == A_NEXT ? 1 : -1)); return; }
+    if (a == A_FOLDER) { if (g_t_page == 2) sh_folder(); return; }
+    if (a == A_DELETE) { if (g_t_page == 2) sh_ask_delete(); else if (g_t_page == 1) tc_act(a); return; }
+    if (a == A_PREV || a == A_NEXT) return;
+    if (g_t_tabs) {                            /* the three buttons at the top */
+        if (a == A_LEFT || a == A_RIGHT) t_page(g_t_page + (a == A_RIGHT ? 1 : -1));
+        else if (a == A_BACK) menu_request_toggle();
+        else if (a == A_DOWN || a == A_OK) g_t_tabs = 0;
+        return;
+    }
     if (g_t_page == 1) { tc_act(a); return; }
+    if (g_t_page == 2) { sh_act(a); return; }
     switch (a) {
-    case A_UP: do g_t_sel = (g_t_sel + T_N - 1) % T_N; while (!t_shown(g_t_sel)); break;
+    case A_UP: { int r = g_t_sel - 1; while (r >= 0 && !t_shown(r)) r--; if (r < 0) g_t_tabs = 1; else g_t_sel = r; break; }
     case A_DOWN: do g_t_sel = (g_t_sel + 1) % T_N; while (!t_shown(g_t_sel)); break;
     case A_LEFT: case A_RIGHT: if (g_t_sel != T_QUIT && g_t_sel != T_CTRL && g_t_sel != T_SAVE) t_change(g_t_sel, a == A_LEFT ? -1 : 1); break;
     case A_OK: if (g_t_sel == T_QUIT) { g_t_dlg = 1; g_t_dlg_sel = 1; }
@@ -1790,7 +1821,10 @@ static void t_act(int a) {
 static int t_key_act(int vk) {                 /* a key press -> an action, -1 = not ours */
     switch (vk) {
     case VK_UP: return A_UP; case VK_DOWN: return A_DOWN; case VK_LEFT: return A_LEFT; case VK_RIGHT: return A_RIGHT;
+    case 'W': return A_UP; case 'S': return A_DOWN; case 'A': return A_LEFT; case 'D': return A_RIGHT;
     case VK_RETURN: case VK_SPACE: return A_OK; case VK_ESCAPE: case VK_BACK: return A_BACK;
+    case 'Q': case VK_PRIOR: return A_PREV; case 'E': case VK_NEXT: return A_NEXT;
+    case VK_DELETE: return A_DELETE; case 'O': return A_FOLDER;
     }
     return -1;
 }
@@ -1801,6 +1835,10 @@ static void t_pad(uint64_t b, uint64_t down) {  /* the pads: A / B, and the d-pa
     ULONGLONG now = GetTickCount64();
     if (down & BIT(B_A)) t_act(A_OK);
     if (down & BIT(B_B)) t_act(A_BACK);
+    if (down & BIT(B_L)) t_act(A_PREV);
+    if (down & BIT(B_R)) t_act(A_NEXT);
+    if (down & BIT(B_Y)) t_act(A_DELETE);
+    if (down & BIT(B_X)) t_act(A_FOLDER);
     for (int i = 0; i < 4; i++) {
         if (down & BIT(dirs[i][0])) { t_act(dirs[i][1]); t0 = now; next = now + 400; }
         else if ((b & BIT(dirs[i][0])) && now >= next && t0) { t_act(dirs[i][1]); next = now + 110; }
@@ -1813,12 +1851,15 @@ static void t_pad(uint64_t b, uint64_t down) {  /* the pads: A / B, and the d-pa
  * buttons with what drives each now (in the pad's own names), and "Back to the default". A on a button waits for the
  * new one (6 s; Home or Esc cancels), the same capture as the old Controls page (capture_tick); a pad's binding goes to
  * its [type ...] profile in controllers.ini, so it holds for every controller of that kind. */
-static const int k_tc_target[] = {0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 17, 19, 16, 18, 21, 23, 20, 22, 4, 5, 13, 15, 12, 14};      /* A B X Y L R ZL ZR + -, the sticks' up down left right, LS RS, d-pad up down left right */
-static const char *const k_tc_label[] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "+ (Plus)", "- (Minus)", "Left stick up", "Left stick down", "Left stick left", "Left stick right",
-    "Right stick up", "Right stick down", "Right stick left", "Right stick right", "Left stick click", "Right stick click",
+static const int k_tc_target[] = {0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 4, 5, 17, 19, 16, 18, 21, 23, 20, 22, 13, 15, 12, 14};      /* A B X Y L R ZL ZR + - LS RS, the sticks' and the d-pad's up down left right */
+static const char *const k_tc_label[] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "+ (Plus)", "- (Minus)", "Left stick click", "Right stick click",
+    "Left stick up", "Left stick down", "Left stick left", "Left stick right", "Right stick up", "Right stick down", "Right stick left", "Right stick right",
     "D-pad up", "D-pad down", "D-pad left", "D-pad right"};
-enum { TC_DEV = 0, TC_FIRST = 1, TC_RESET = 1 + (int)(sizeof k_tc_target / sizeof k_tc_target[0]), TC_N };
-static int g_tc_sel, g_tc_top, g_tc_dev = -2;     /* g_tc_dev: -2 player 1's pad (or the keyboard), -1 the keyboard, else a pad's index */
+/* the rows: the device, two columns of TC_COL (the left one ends with the screenshot key, the right one with "Back to the default") */
+enum { TC_TARGETS = (int)(sizeof k_tc_target / sizeof k_tc_target[0]), TC_COL = TC_TARGETS / 2 + 1, TC_DEV = 0, TC_FIRST = 1, TC_SHOT = TC_FIRST + TC_COL - 1, TC_RESET = TC_FIRST + 2 * TC_COL - 1, TC_N };
+static int tc_key(int row) { return row < TC_FIRST || row == TC_SHOT || row >= TC_RESET ? -1 : row - TC_FIRST - (row > TC_SHOT); }      /* the row's place in the two lists above, -1 = not a button */
+enum { CAP_SHOT = 99 };                        /* g_capture: the screenshot key waits for its new key */
+static int g_tc_sel, g_tc_dev = -2;     /* g_tc_dev: -2 player 1's pad (or the keyboard), -1 the keyboard, else a pad's index */
 static NnPadDev g_tc_devs[16];
 static int g_tc_ndev;
 static ULONGLONG g_tc_devs_at;
@@ -1836,7 +1877,7 @@ static const char *tc_device_name(void) {
     if (strlen(n) > 30) strcpy(n + 27, "...");
     return n;
 }
-static void tc_open(void) { g_t_page = 1; g_tc_sel = TC_DEV; g_tc_top = 0; g_tc_dev = -2; g_tc_devs_at = 0; }
+static void tc_open(void) { t_page(1); }
 static const char *tc_word(int type, const char *src) {      /* a source as the pad prints it */
     static const char *const raw[] = {"south", "east", "west", "north", "leftshoulder", "rightshoulder", "lefttrigger", "righttrigger", "start", "back", "leftstick", "rightstick", "guide", "dpup", "dpdown", "dpleft", "dpright", "touchpad"};
     static const char *const xbox[] = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Menu", "View", "LS", "RS", "Xbox", "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Touchpad"};
@@ -1851,7 +1892,13 @@ static void tc_value(int row, char *v, int n) {
     v[0] = 0;
     if (row == TC_DEV) { snprintf(v, (size_t)n, "%s", tc_device_name()); return; }
     if (row == TC_RESET) return;
-    int target = k_tc_target[row - TC_FIRST];
+    if (row == TC_SHOT) {
+        if (g_capture == CAP_SHOT) snprintf(v, (size_t)n, "Press a key... %d", (int)((CAPTURE_MS - (GetTickCount64() - g_cap_t0)) / 1000) + 1);
+        else if (d) snprintf(v, (size_t)n, "Capture / Share button");
+        else if (shots_key()) nnpad_vk_show(shots_key(), v, n); else snprintf(v, (size_t)n, "none");
+        return;
+    }
+    int target = k_tc_target[tc_key(row)];
     if ((d && g_pcap == target) || (!d && g_capture == target)) {
         int left = (int)((CAPTURE_MS - (GetTickCount64() - g_cap_t0)) / 1000) + 1;
         snprintf(v, (size_t)n, d ? "Press a button... %d" : "Press a key or click... %d", left);
@@ -1867,12 +1914,18 @@ static void tc_value(int row, char *v, int n) {
     }
     if (!o) snprintf(v, (size_t)n, "none");
 }
+/* where a row stands: column and line (the device's row: line -1) */
+static int tc_step(int row, int dir) {          /* the row above (-1) / below (+1) on the screen, -1 = the buttons at the top */
+    if (row == TC_DEV) return dir < 0 ? -1 : TC_FIRST;
+    const int k = row - TC_FIRST, c = k / TC_COL, l = k % TC_COL + dir;
+    return l < 0 ? TC_DEV : l >= TC_COL ? row : TC_FIRST + c * TC_COL + l;
+}
 static void tc_act(int a) {
     const NnPadDev *d = tc_pad();
-    if (capturing()) { if (a == A_BACK) capture_cancel("Back"); return; }
+    const int key = tc_key(g_tc_sel);
     switch (a) {
-    case A_UP: g_tc_sel = (g_tc_sel + TC_N - 1) % TC_N; break;
-    case A_DOWN: g_tc_sel = (g_tc_sel + 1) % TC_N; break;
+    case A_UP: { const int r = tc_step(g_tc_sel, -1); if (r < 0) g_t_tabs = 1; else g_tc_sel = r; break; }
+    case A_DOWN: g_tc_sel = tc_step(g_tc_sel, 1); break;
     case A_LEFT: case A_RIGHT:
         if (g_tc_sel == TC_DEV) {                 /* the next device: every pad, then the keyboard */
             int cur = -1;
@@ -1880,216 +1933,312 @@ static void tc_act(int a) {
             int k = d ? cur : g_tc_ndev, total = g_tc_ndev + 1;
             k = (k + (a == A_LEFT ? -1 : 1) + total) % total;
             g_tc_dev = k == g_tc_ndev ? -1 : g_tc_devs[k].index;
+        } else {                                  /* the other column */
+            const int k = g_tc_sel - TC_FIRST;
+            if (a == A_LEFT && k >= TC_COL) g_tc_sel -= TC_COL;
+            if (a == A_RIGHT && k < TC_COL) g_tc_sel += TC_COL;
         }
         break;
     case A_OK:
         if (g_tc_sel == TC_RESET) {
             if (d) { nnpad_profile_reset(d->index, 0); nnpad_profile_reset(d->index, 1); }
-            else nnpad_kb_reset_all();
+            else { nnpad_kb_reset_all(); shots_key_set(VK_F1 + 9); }
             printf("menu: Controls: %s back to the default\n", d ? d->name : "the keyboard"); fflush(stdout);
-        } else if (g_tc_sel >= TC_FIRST) {
-            int target = k_tc_target[g_tc_sel - TC_FIRST];
+            toast("The default controls are back");
+        } else if (g_tc_sel == TC_SHOT) {
+            if (!d) { g_cap_t0 = GetTickCount64(); g_capture = CAP_SHOT; }
+        } else if (key >= 0) {
+            int target = k_tc_target[key];
             g_cap_t0 = GetTickCount64();
             if (d) { g_ctl_dev = d->index; g_ctl_scope = 1; g_pcap = target; nnpad_capture_begin(d->index); }
             else g_capture = target;
         } else tc_act(A_RIGHT);
         break;
-    case A_BACK: g_t_page = 0; break;
+    case A_DELETE:                                /* this button has no key any more */
+        if (g_tc_sel == TC_SHOT && !d) shots_key_set(0);
+        if (key >= 0) { const int target = k_tc_target[key]; if (d) nnpad_target_set(d->index, 1, target, "none"); else nnpad_kb_bind(target, 0); }
+        break;
+    case A_BACK: menu_request_toggle(); break;
     }
-    if (g_tc_sel < g_tc_top) g_tc_top = g_tc_sel;
-    if (g_tc_sel >= g_tc_top + 10) g_tc_top = g_tc_sel - 9;
 }
 
+/* ------------------------------------------------------------------ the Screenshots page: this game's pictures (shots.c), the newest first; a click
+ * or A shows one large, Delete removes it (after a question), O opens the folder. */
+enum { SH_COLS = 4, SH_ROWS = 3, SH_PAGE = SH_COLS * SH_ROWS };
+static char (*g_sh)[SHOTS_NAME];
+static int g_sh_n, g_sh_sel;                    /* (g_sh_big: one picture, large) */
+static void sh_refresh(void) {
+    if (!g_sh) g_sh = (char (*)[SHOTS_NAME])malloc((size_t)SHOTS_MOST * SHOTS_NAME);
+    g_sh_n = g_sh ? shots_list(g_sh, SHOTS_MOST) : 0;
+    if (g_sh_sel >= g_sh_n) g_sh_sel = g_sh_n ? g_sh_n - 1 : 0;
+    if (!g_sh_n) g_sh_big = 0;
+}
+static void sh_folder(void) {
+#ifdef _WIN32
+    ShellExecuteA(NULL, "open", shots_dir(), NULL, NULL, SW_SHOWNORMAL);
+#else
+    open_folder(shots_dir());
+#endif
+}
+static void sh_ask_delete(void) { if (g_sh_n) { g_t_dlg = 2; g_t_dlg_sel = 1; } }
+static void sh_delete(void) { if (g_sh_sel < g_sh_n && shots_delete(g_sh[g_sh_sel])) sh_refresh(); }
+static void sh_act(int a) {
+    if (g_sh_big) {
+        if (a == A_LEFT || a == A_UP) { if (g_sh_sel > 0) g_sh_sel--; }
+        else if (a == A_RIGHT || a == A_DOWN) { if (g_sh_sel < g_sh_n - 1) g_sh_sel++; }
+        else g_sh_big = 0;
+        return;
+    }
+    switch (a) {
+    case A_LEFT: if (g_sh_sel > 0) g_sh_sel--; break;
+    case A_RIGHT: if (g_sh_sel < g_sh_n - 1) g_sh_sel++; break;
+    case A_UP: if (g_sh_sel >= SH_COLS) g_sh_sel -= SH_COLS; else g_t_tabs = 1; break;
+    case A_DOWN: if (g_sh_sel + SH_COLS < g_sh_n) g_sh_sel += SH_COLS; else if (g_sh_sel / SH_COLS < (g_sh_n - 1) / SH_COLS) g_sh_sel = g_sh_n - 1; break;
+    case A_OK: if (g_sh_n) g_sh_big = 1; break;
+    case A_BACK: menu_request_toggle(); break;
+    }
+}
+static void t_page(int p) {                    /* another page of the three */
+    g_t_page = (p + 3) % 3;
+    g_sh_big = 0;
+    if (g_t_page == 1) { g_tc_sel = TC_DEV; g_tc_dev = -2; g_tc_devs_at = 0; }
+    if (g_t_page == 2) { g_sh_sel = 0; sh_refresh(); }
+}
+
+/* ------------------------------------------------------------------ the drawing: black (the game shows through a little), pink buttons, white text */
+static const uint32_t PINK = 0xFF94DC, WHITE = 0xFFFFFF, GREY = 0xB4B4BE, CARD = 0x1B1B20, INK = 0x000000;
+static int g_linear;                            /* the window's picture blends in linear light (an sRGB swapchain) */
+extern "C" void menu_linear(int on) { g_linear = on; }
+static float t_dark(float a) { return g_linear ? 1.0f - powf(1.0f - a, 2.2f) : a; }      /* black over the game: as dark as it is on a picture that does not */
+static uint32_t t_mix(uint32_t c, float k) { return (uint32_t)((float)(c >> 16 & 255) * k) << 16 | (uint32_t)((float)(c >> 8 & 255) * k) << 8 | (uint32_t)((float)(c & 255) * k); }
 static ImU32 t_col(uint32_t rgb, float a) { return IM_COL32(rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255, (int)(a * 255.0f + 0.5f)); }
-static void t_band(ImDrawList *dl, float x0, float x1, float y, float bottom, float amp, float len, float phase, ImU32 c) {
-    const float step = 6.0f;
-    for (float x = x0; x < x1; x += step) {
-        float ya = y + amp * sinf((x + phase) * 6.2832f / len), yb = y + amp * sinf((x + step + phase) * 6.2832f / len);
-        dl->AddQuadFilled(ImVec2(x, ya), ImVec2(x + step + 0.5f, yb), ImVec2(x + step + 0.5f, bottom), ImVec2(x, bottom), c);
-    }
-}
-static void t_stripes(ImDrawList *dl, ImVec2 a, ImVec2 b, float u, float phase, ImU32 c) {      /* the chosen card's wavy stripes */
-    for (float y = a.y - 40.0f * u; y < b.y + 60.0f * u; y += 36.0f * u) {
-        ImVec2 pts[50];
-        int n = 0;
-        for (int k = 0; k < 50; k++) {
-            float x = a.x + (b.x - a.x) * (float)k / 49.0f;
-            pts[n++] = ImVec2(x, y - (x - a.x) * 0.10f + 7.0f * u * sinf((x - a.x + phase) * 6.2832f / (70.0f * u)));
-        }
-        dl->AddPolyline(pts, n, c, 0, 10.0f * u);
-    }
-}
-static void t_card(ImDrawList *dl, ImVec2 a, ImVec2 b, float u, int chosen, float in, double t) {
-    float r = (b.y - a.y) * 0.42f;
-    dl->AddRectFilled(ImVec2(a.x, a.y + 6.0f * u), ImVec2(b.x, b.y + 6.0f * u), t_col(0xE0A800, 0.45f * in), r);      /* the card's edge below */
-    dl->AddRectFilled(a, b, t_col(chosen ? 0xFFE353 : 0xFFFFFF, in), r);
-    if (!chosen) return;
-    dl->PushClipRect(ImVec2(a.x + r * 0.6f, a.y + 4.0f * u), ImVec2(b.x - r * 0.6f, b.y - 4.0f * u), true);
-    t_stripes(dl, a, b, u, (float)t * 30.0f * u, t_col(0xFFF1A8, in));
-    dl->PopClipRect();
-    dl->AddRect(a, b, t_col(0xFED219, in), r, 0, 3.0f * u);
-}
-extern "C" int nnpad_glyph_style(void);         /* nnpad_sdl.c: 1 = PlayStation symbols (as nnfontll.c draws them in the game) */
-static void t_glyph(ImDrawList *dl, ImVec2 p, float sz, int which, ImU32 c) {      /* a button of the game's key font (0 A, 1 B), or its key */
-    if (nnpad_glyph_style() == 2) {             /* the keyboard: a key cap that ends where the button's disc would */
-        const char *s = which ? "Esc" : "Enter";
-        const float fs = sz * 0.46f, w = g_ft_row->CalcTextSizeA(fs, FLT_MAX, 0.0f, s).x + sz * 0.36f, h = sz * 0.76f;
-        const float x1 = p.x + sz * 0.95f, x0 = x1 - w, y0 = p.y + sz * 0.12f;
-        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + h), c, sz * 0.2f);
-        const ImVec2 ts = g_ft_row->CalcTextSizeA(fs, FLT_MAX, 0.0f, s);
-        dl->AddText(g_ft_row, fs, ImVec2((x0 + x1 - ts.x) * 0.5f, y0 + (h - ts.y) * 0.5f), IM_COL32_WHITE, s);
-        return;
-    }
-    if (nnpad_glyph_style() == 1) {             /* PlayStation: cross (A), circle (B) in the icon's disc */
-        ImVec2 m(p.x + sz * 0.5f, p.y + sz * 0.55f);
-        float r = sz * 0.42f;
-        dl->AddCircleFilled(m, r, c);
-        if (which == 0) { float a = r * 0.42f; dl->AddLine(ImVec2(m.x - a, m.y - a), ImVec2(m.x + a, m.y + a), IM_COL32_WHITE, r * 0.2f); dl->AddLine(ImVec2(m.x - a, m.y + a), ImVec2(m.x + a, m.y - a), IM_COL32_WHITE, r * 0.2f); }
-        else dl->AddCircle(m, r * 0.41f, IM_COL32_WHITE, 32, r * 0.18f);
-        return;
-    }
-    if (g_have_keys) {
-        unsigned cp = 0xE0E0u + (unsigned)which;
-        char s[4] = {(char)(0xE0 | cp >> 12), (char)(0x80 | (cp >> 6 & 63)), (char)(0x80 | (cp & 63)), 0};
-        dl->AddText(g_ft_row, sz, p, c, s);
-    } else {
-        dl->AddCircleFilled(ImVec2(p.x + sz * 0.5f, p.y + sz * 0.55f), sz * 0.42f, c);
-        dl->AddText(g_ft_small, sz * 0.6f, ImVec2(p.x + sz * 0.32f, p.y + sz * 0.25f), IM_COL32_WHITE, which ? "B" : "A");
-    }
-}
+static float t_wide(ImFont *f, float sz, const char *s) { return f->CalcTextSizeA(sz, FLT_MAX, 0.0f, s).x; }
 static void t_text(ImDrawList *dl, ImFont *f, float sz, float x, float cy, float align, ImU32 c, const char *s) {      /* align 0 left, 0.5 centre, 1 right */
     ImVec2 ts = f->CalcTextSizeA(sz, FLT_MAX, 0.0f, s);
     dl->AddText(f, sz, ImVec2(x - ts.x * align, cy - ts.y * 0.5f), c, s);
 }
-enum { T_ROWS = 12 };                          /* PC Settings: rows on the screen at once */
-static void draw_tomo(void) {
+static void t_fit(ImDrawList *dl, ImFont *f, float sz, float x, float cy, float align, float most, ImU32 c, const char *s) {      /* smaller when it is wider than `most` */
+    const float w = t_wide(f, sz, s);
+    t_text(dl, f, w > most ? sz * most / w : sz, x, cy, align, c, s);
+}
+static void t_arrow(ImDrawList *dl, float x, float cy, float s, int right, ImU32 c) {
+    const float d = right ? s : -s;
+    if (right) dl->AddTriangleFilled(ImVec2(x - d * 0.6f, cy - s), ImVec2(x + d, cy), ImVec2(x - d * 0.6f, cy + s), c);
+    else dl->AddTriangleFilled(ImVec2(x - d * 0.6f, cy + s), ImVec2(x + d, cy), ImVec2(x - d * 0.6f, cy - s), c);
+}
+static int t_in(ImVec2 m, ImVec2 a, ImVec2 b) { return m.x >= a.x && m.x < b.x && m.y >= a.y && m.y < b.y; }
+static void t_card(ImDrawList *dl, ImVec2 a, ImVec2 b, float u, int chosen, float in) {
+    dl->AddRectFilled(a, b, t_col(chosen ? 0x35202E : CARD, t_dark(0.9f) * in), 9.0f * u);
+    if (chosen) dl->AddRect(a, b, t_col(PINK, in), 9.0f * u, 0, 3.0f * u);
+}
+static void t_button(ImDrawList *dl, ImVec2 a, ImVec2 b, float u, int chosen, float light, float in, float sz, const char *s) {      /* the pink box with its thin inner line */
+    dl->AddRectFilled(a, b, t_col(t_mix(PINK, light), in), 6.0f * u);
+    dl->AddRect(ImVec2(a.x + 6.0f * u, a.y + 6.0f * u), ImVec2(b.x - 6.0f * u, b.y - 6.0f * u), t_col(INK, 0.8f * in), 2.0f * u, 0, 1.5f * u);
+    if (chosen) dl->AddRect(ImVec2(a.x - 6.0f * u, a.y - 6.0f * u), ImVec2(b.x + 6.0f * u, b.y + 6.0f * u), t_col(WHITE, in), 10.0f * u, 0, 4.0f * u);
+    t_fit(dl, g_ft_title, sz, (a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, 0.5f, b.x - a.x - 30.0f * u, t_col(INK, in), s);
+}
+extern "C" int nnpad_glyph_style(void);         /* nnpad_sdl.c: 0 letters, 1 = PlayStation symbols (as nnfontll.c draws them in the game), 2 = the keyboard */
+/* One hint of the bottom line: the key, or the controller's button (0 A, 1 B, 2 X, 3 Y, 4 L R), and what it does. Returns its right edge; a click on it is the key. */
+static float t_hintkey(ImDrawList *dl, float x, float cy, float u, float in, const char *key, int button, const char *what) {
+    const int st = nnpad_glyph_style();
+    const float h = 40.0f * u;
+    if (st == 2 || button == 4) {
+        const char *k = st == 2 ? key : st == 1 ? "L1 R1" : "L R";
+        const float w = t_wide(g_ft_small, 25.0f * u, k) + 24.0f * u;
+        dl->AddRectFilled(ImVec2(x, cy - h * 0.5f), ImVec2(x + w, cy + h * 0.5f), t_col(WHITE, in), 8.0f * u);
+        t_text(dl, g_ft_small, 25.0f * u, x + w * 0.5f, cy, 0.5f, t_col(INK, in), k);
+        x += w;
+    } else {
+        const float r = h * 0.5f, k = r * 0.42f;
+        const ImVec2 m(x + r, cy);
+        const ImU32 c = t_col(INK, in);
+        dl->AddCircleFilled(m, r, t_col(WHITE, in));
+        if (st == 1 && button == 0) { dl->AddLine(ImVec2(m.x - k, m.y - k), ImVec2(m.x + k, m.y + k), c, r * 0.18f); dl->AddLine(ImVec2(m.x - k, m.y + k), ImVec2(m.x + k, m.y - k), c, r * 0.18f); }
+        else if (st == 1 && button == 1) dl->AddCircle(m, r * 0.46f, c, 32, r * 0.17f);
+        else if (st == 1 && button == 2) dl->AddRect(ImVec2(m.x - k, m.y - k), ImVec2(m.x + k, m.y + k), c, 0.0f, 0, r * 0.17f);
+        else if (st == 1) dl->AddTriangle(ImVec2(m.x, m.y - r * 0.5f), ImVec2(m.x - r * 0.48f, m.y + r * 0.34f), ImVec2(m.x + r * 0.48f, m.y + r * 0.34f), c, r * 0.17f);
+        else { const char s[2] = {"ABXY"[button & 3], 0}; t_text(dl, g_ft_small, 27.0f * u, m.x, m.y, 0.5f, c, s); }
+        x += h;
+    }
+    x += 12.0f * u;
+    t_text(dl, g_ft_small, 28.0f * u, x, cy, 0.0f, t_col(WHITE, in), what);
+    return x + t_wide(g_ft_small, 28.0f * u, what) + 40.0f * u;
+}
+static void shot_key_text(char *o, int n) { const int k = shots_key(); if (k) nnpad_vk_show(k, o, n); else snprintf(o, (size_t)n, "none"); }
+
+static void draw_koharu(void) {
     ImGuiIO &io = ImGui::GetIO();
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     const float W = io.DisplaySize.x, H = io.DisplaySize.y;
     float bw = W, bh = W * 9.0f / 16.0f;
     if (bh > H) { bh = H; bw = H * 16.0f / 9.0f; }
-    const float bx = (W - bw) * 0.5f, by = (H - bh) * 0.5f, u = bh / 1080.0f;      /* the 16:9 page in the middle; the yellow fills the rest */
+    const float bx = (W - bw) * 0.5f, by = (H - bh) * 0.5f, u = bh / 1080.0f;      /* the 16:9 page in the middle; the black goes to the edges */
     const double t = ImGui::GetTime();
     if (g_t_opened) { g_t_open_t = t; g_t_opened = 0; }
-    float in = (float)((t - g_t_open_t) / 0.15);
+    float in = (float)((t - g_t_open_t) / 0.12);
     in = in > 1.0f ? 1.0f : in;
-    const float rise = (1.0f - in) * 30.0f * u;
     const ImVec2 m = io.MousePos;
-    const bool moved = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f, click = ImGui::IsMouseClicked(0);
-    if (io.MouseWheel != 0.0f) t_act(io.MouseWheel > 0 ? A_UP : A_DOWN);
+    const bool moved = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f, clicked = ImGui::IsMouseClicked(0), free_ = !capturing() && !g_t_dlg, asked = g_t_dlg != 0;
+    if (io.MouseWheel != 0.0f && free_) t_act(io.MouseWheel > 0 ? A_UP : A_DOWN);
     if (ImGui::IsMouseClicked(1) && !capturing()) t_act(A_BACK);
+    const bool click = clicked && free_;
 
-    dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), t_col(0xFFC100, in));
-    t_band(dl, 0, W, by + 870.0f * u, H, 14.0f * u, 640.0f * u, (float)t * 25.0f * u, t_col(0xFFD05A, in));
-    t_text(dl, g_ft_title, 54.0f * u, bx + bw * 0.5f, by + 92.0f * u + rise, 0.5f, t_col(NAVY, in), g_t_page == 1 ? "Controls" : "PC Settings");
+    dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), t_col(INK, t_dark(0.86f) * in));
+    if (g_logo_r.w) {
+        const float s = 196.0f * u;
+        dl->AddImage((ImTextureID)1, ImVec2(bx + 34.0f * u, by + 2.0f * u), ImVec2(bx + 34.0f * u + s, by + 2.0f * u + s), g_logo_r.a(), g_logo_r.b(), t_col(WHITE, in));
+    }
+    static const char *const tab[3] = {"PC Settings", "Controls", "Screenshots"};
+    for (int i = 0; i < 3; i++) {
+        const ImVec2 a(bx + (282.0f + 478.0f * (float)i) * u, by + 38.0f * u), b(a.x + 408.0f * u, a.y + 118.0f * u);
+        const bool over = t_in(m, a, b);
+        t_button(dl, a, b, u, g_t_tabs && g_t_page == i, g_t_page == i ? 1.0f : over ? 0.85f : 0.66f, in, 58.0f * u, tab[i]);
+        if (g_t_page == i) dl->AddRectFilled(ImVec2(a.x + 40.0f * u, b.y + 14.0f * u), ImVec2(b.x - 40.0f * u, b.y + 20.0f * u), t_col(PINK, in), 3.0f * u);
+        if (over && click) { g_t_tabs = 0; if (g_t_page != i) t_page(i); }
+    }
 
-    int shown_rows = 0;
-    for (int r = 0; r < T_N; r++) shown_rows += t_shown(r);
-    const int nrows = g_t_page == 1 ? 10 : shown_rows < T_ROWS ? shown_rows : T_ROWS;      /* the rest scroll in with the chosen row (below) */
-    const float pitch = (nrows * 76.0f > 800.0f ? 800.0f / (float)nrows : 76.0f) * u;
-    const float rw = 1180.0f * u, gap = 10.0f * u, rh = pitch - gap, rx = bx + (bw - rw) * 0.5f, ry0 = by + 160.0f * u + rise;
+    const float x0 = bx + 90.0f * u, cw = 850.0f * u, gapx = 40.0f * u;      /* two columns */
+    char v[128];
     int pending = 0;
-    if (g_t_page == 1) {                       /* the Controls page */
-        for (int r = 0; r < nrows && g_tc_top + r < TC_N; r++) {
-            const int row = g_tc_top + r;
-            ImVec2 a(rx, ry0 + (float)r * pitch), b(rx + rw, ry0 + (float)r * pitch + rh);
-            const bool over = m.x >= a.x && m.x < b.x && m.y >= a.y && m.y < b.y;
-            if (over && moved && !capturing()) g_tc_sel = row;
-            const int chosen = row == g_tc_sel;
-            t_card(dl, a, b, u, chosen, in, t);
-            const float cy = (a.y + b.y) * 0.5f;
-            t_text(dl, g_ft_row, 36.0f * u, a.x + 44.0f * u, cy, 0.0f, t_col(NAVY, in), row == TC_DEV ? "Keyboard or controller" : row == TC_RESET ? "Back to the default" : k_tc_label[row - TC_FIRST]);
-            if (row != TC_DEV && row != TC_RESET) {      /* what it does in this game, where that is known */
-                const float lw = g_ft_row->CalcTextSizeA(36.0f * u, FLT_MAX, 0.0f, k_tc_label[row - TC_FIRST]).x;
-                t_text(dl, g_ft_small, 27.0f * u, a.x + 44.0f * u + lw + 26.0f * u, cy + 2.0f * u, 0.0f, t_col(NAVY, 0.75f * in), nnpad_target_hint(k_tc_target[row - TC_FIRST]));
-            }
-            char v[96];
-            tc_value(row, v, sizeof v);
-            const float vx = b.x - 90.0f * u, vw = g_ft_row->CalcTextSizeA(36.0f * u, FLT_MAX, 0.0f, v).x;
-            t_text(dl, g_ft_row, 36.0f * u, vx, cy, 1.0f, t_col(NAVY, in), v);
-            if (chosen && row == TC_DEV) {
-                const float s2 = 13.0f * u, lx = vx - vw - 34.0f * u, rx2 = vx + 34.0f * u;
-                dl->AddTriangleFilled(ImVec2(lx - s2, cy), ImVec2(lx + s2 * 0.8f, cy - s2), ImVec2(lx + s2 * 0.8f, cy + s2), t_col(NAVY, in));
-                dl->AddTriangleFilled(ImVec2(rx2 + s2, cy), ImVec2(rx2 - s2 * 0.8f, cy - s2), ImVec2(rx2 - s2 * 0.8f, cy + s2), t_col(NAVY, in));
-            }
-            if (over && click && !capturing()) { g_tc_sel = row; tc_act(row == TC_DEV ? (m.x < vx - vw - 10.0f * u ? A_LEFT : A_RIGHT) : A_OK); }
-        }
-        if (g_tc_top > 0) dl->AddTriangleFilled(ImVec2(bx + bw * 0.5f, ry0 - 26.0f * u), ImVec2(bx + bw * 0.5f - 16.0f * u, ry0 - 10.0f * u), ImVec2(bx + bw * 0.5f + 16.0f * u, ry0 - 10.0f * u), t_col(NAVY, in));
-        if (g_tc_top + nrows < TC_N) { const float yb = ry0 + nrows * pitch; dl->AddTriangleFilled(ImVec2(bx + bw * 0.5f, yb + 10.0f * u), ImVec2(bx + bw * 0.5f - 16.0f * u, yb - 6.0f * u), ImVec2(bx + bw * 0.5f + 16.0f * u, yb - 6.0f * u), t_col(NAVY, in)); }
-    }
-    static int top;                            /* the first row on the screen */
+    const char *about = "";
     if (g_t_page == 0) {
-        int at = 0;
-        for (int r = 0; r < g_t_sel; r++) at += t_shown(r);
-        if (at < top) top = at;
-        if (at >= top + nrows) top = at - nrows + 1;
-        if (top > shown_rows - nrows) top = shown_rows - nrows;
-        for (int d = 0; d < 2; d++) {          /* more above / below: an arrow, which can be clicked */
-            if (d ? top + nrows >= shown_rows : top <= 0) continue;
-            const float cx = bx + bw * 0.5f, y = d ? ry0 + nrows * pitch + 14.0f * u : ry0 - 22.0f * u, s = d ? 9.0f * u : -9.0f * u;
-            dl->AddTriangleFilled(ImVec2(cx, y + s), ImVec2(cx - 18.0f * u, y - s), ImVec2(cx + 18.0f * u, y - s), t_col(NAVY, in));
-            if (click && !g_t_dlg && fabsf(m.x - cx) < 60.0f * u && fabsf(m.y - y) < 18.0f * u) {
-                int want = d ? top + nrows : top - 1, r = 0;
-                for (; r < T_N; r++) if (t_shown(r) && want-- == 0) break;
-                g_t_sel = r;
+        static const char left[] = {T_SCREEN, T_SIZE, T_RES, T_UPSCALE, T_SHARP, T_FRAMEGEN, T_WIDE, T_FPS, T_VSYNC, T_RENDER};
+        static const char right[] = {T_VOLUME, T_LANG, T_FF, T_FASTM, T_MOUSE, T_SAVE, T_QUIT};
+        for (int c = 0; c < 2; c++) {
+            const float ax = x0 + (float)c * (cw + gapx);
+            float y = by + 214.0f * u;
+            t_text(dl, g_ft_small, 30.0f * u, ax + 6.0f * u, y + 8.0f * u, 0.0f, t_col(PINK, in), c ? "Sound and game" : "Picture");
+            y += 36.0f * u;
+            for (int k = 0; k < (c ? N(right) : N(left)); k++) {
+                const int r = c ? right[k] : left[k];
+                if (!t_shown(r)) continue;
+                const ImVec2 a(ax, y), b(ax + cw, y + 60.0f * u);
+                y += 68.0f * u;
+                const bool over = free_ && t_in(m, a, b);
+                if (over && moved) { g_t_sel = r; g_t_tabs = 0; }
+                const int chosen = r == g_t_sel && !g_t_tabs && !g_t_dlg;
+                t_card(dl, a, b, u, chosen, in);
+                const float cy = (a.y + b.y) * 0.5f;
+                t_text(dl, g_ft_row, 34.0f * u, a.x + 26.0f * u, cy, 0.0f, t_col(WHITE, in), k_tlabel[r]);
+                if (chosen) about = k_tabout[r];
+                if (r == T_QUIT) { if (over && click) t_act(A_OK); continue; }
+                t_value(r, v, sizeof v - 4);
+                if (t_changed(r)) { strcat(v, " *"); pending = 1; }
+                const float vx = b.x - 52.0f * u, vw = t_wide(g_ft_row, 32.0f * u, v);
+                t_text(dl, g_ft_row, 32.0f * u, vx, cy, 1.0f, t_col(chosen ? PINK : GREY, in), v);
+                if (chosen && r != T_SAVE) { t_arrow(dl, vx - vw - 26.0f * u, cy, 11.0f * u, 0, t_col(PINK, in)); t_arrow(dl, vx + 24.0f * u, cy, 11.0f * u, 1, t_col(PINK, in)); }
+                if (over && click) t_change(r, m.x < vx - vw - 4.0f * u && m.x > vx - vw - 60.0f * u ? -1 : 1);      /* the left arrow goes back, the rest forward */
             }
         }
-    }
-    for (int r = 0, row = -top; r < T_N && g_t_page == 0; r++) {
-        if (!t_shown(r)) continue;
-        const int line = row++;
-        if (line < 0 || line >= nrows) continue;
-        const float rowy = ry0 + (float)line * pitch;
-        ImVec2 a(rx, rowy), b(rx + rw, rowy + rh);
-        const bool over = !g_t_dlg && m.x >= a.x && m.x < b.x && m.y >= a.y && m.y < b.y;
-        if (over && moved) g_t_sel = r;
-        const int chosen = r == g_t_sel && !g_t_dlg;
-        t_card(dl, a, b, u, chosen, in, t);
-        const float cy = (a.y + b.y) * 0.5f;
-        t_text(dl, g_ft_row, 38.0f * u, a.x + 44.0f * u, cy, 0.0f, t_col(NAVY, in), k_tlabel[r]);
-        if (r == T_QUIT) { if (over && click) t_act(A_OK); continue; }
-        char v[64];
-        t_value(r, v, sizeof v);
-        if (t_changed(r)) { strcat(v, " *"); pending = 1; }
-        const float vx = b.x - 90.0f * u, vw = g_ft_row->CalcTextSizeA(38.0f * u, FLT_MAX, 0.0f, v).x;
-        t_text(dl, g_ft_row, 38.0f * u, vx, cy, 1.0f, t_col(NAVY, in), v);
-        if (chosen) {                          /* the game's arrows either side of a value that changes */
-            const float s = 13.0f * u, lx = vx - vw - 34.0f * u, rx2 = vx + 34.0f * u;
-            dl->AddTriangleFilled(ImVec2(lx - s, cy), ImVec2(lx + s * 0.8f, cy - s), ImVec2(lx + s * 0.8f, cy + s), t_col(NAVY, in));
-            dl->AddTriangleFilled(ImVec2(rx2 + s, cy), ImVec2(rx2 - s * 0.8f, cy - s), ImVec2(rx2 - s * 0.8f, cy + s), t_col(NAVY, in));
+    } else if (g_t_page == 1) {
+        for (int row = 0; row < TC_N; row++) {
+            ImVec2 a, b;
+            if (row == TC_DEV) { a = ImVec2(x0, by + 206.0f * u); b = ImVec2(x0 + cw * 2.0f + gapx, a.y + 56.0f * u); }
+            else { const int i = row - TC_FIRST, c = i / TC_COL; a = ImVec2(x0 + (float)c * (cw + gapx), by + (274.0f + 54.0f * (float)(i % TC_COL)) * u); b = ImVec2(a.x + cw, a.y + 48.0f * u); }
+            const bool over = free_ && t_in(m, a, b);
+            if (over && moved) { g_tc_sel = row; g_t_tabs = 0; }
+            const int chosen = row == g_tc_sel && !g_t_tabs && !g_t_dlg;
+            t_card(dl, a, b, u, chosen, in);
+            const float cy = (a.y + b.y) * 0.5f, sz = 30.0f * u;
+            const int is_key = tc_key(row);
+            const char *name = row == TC_DEV ? "Keyboard or controller" : row == TC_RESET ? "Back to the default" : row == TC_SHOT ? "Take a screenshot" : k_tc_label[is_key];
+            t_text(dl, g_ft_row, sz, a.x + 24.0f * u, cy, 0.0f, t_col(WHITE, in), name);
+            float from = a.x + 24.0f * u + t_wide(g_ft_row, sz, name) + 22.0f * u;
+            if (is_key >= 0) {                      /* what it does in this game, where that is known */
+                const char *hint = nnpad_target_hint(k_tc_target[is_key]);
+                t_text(dl, g_ft_small, 25.0f * u, from, cy + 1.0f * u, 0.0f, t_col(GREY, 0.9f * in), hint);
+                from += t_wide(g_ft_small, 25.0f * u, hint) + 24.0f * u;
+            }
+            if (row == TC_RESET) { if (over && click) { g_tc_sel = row; t_act(A_OK); } continue; }
+            tc_value(row, v, sizeof v);
+            const float vx = b.x - (row == TC_DEV ? 52.0f : 24.0f) * u, vw = t_wide(g_ft_row, sz, v);
+            t_fit(dl, g_ft_row, sz, vx, cy, 1.0f, vx - from, t_col(chosen ? PINK : GREY, in), v);
+            if (chosen && row == TC_DEV) { t_arrow(dl, vx - vw - 26.0f * u, cy, 11.0f * u, 0, t_col(PINK, in)); t_arrow(dl, vx + 24.0f * u, cy, 11.0f * u, 1, t_col(PINK, in)); }
+            if (over && click) { g_tc_sel = row; t_act(row == TC_DEV ? (m.x < vx - vw - 4.0f * u ? A_LEFT : A_RIGHT) : A_OK); }
         }
-        if (over && click) t_change(r, m.x < vx - vw - 10.0f * u && m.x > vx - vw - 70.0f * u ? -1 : 1);      /* the left arrow goes back, the rest forward */
+        about = g_capture >= 0 ? "Press the new key or mouse button. F1 cancels." : g_pcap >= 0 ? "Press the new button. HOME or Esc cancels."
+              : tc_pad() ? "Saved for every controller of this kind." : g_tc_sel == TC_SHOT ? "The picture is saved without this menu, in the game's screenshots folder." : "Each game keeps its own keys.";
+    } else {
+        const int first = g_sh_sel / SH_PAGE * SH_PAGE;
+        if (!g_sh_n) {
+            char k[32], s[96];
+            shot_key_text(k, sizeof k);
+            t_text(dl, g_ft_title, 46.0f * u, bx + bw * 0.5f, by + 500.0f * u, 0.5f, t_col(WHITE, in), "No screenshots yet");
+            snprintf(s, sizeof s, "Press %s while playing to take one.", k);
+            t_text(dl, g_ft_small, 30.0f * u, bx + bw * 0.5f, by + 560.0f * u, 0.5f, t_col(GREY, in), s);
+        } else if (!g_sh_big) {
+            const float tw = 412.0f * u, th = tw * 9.0f / 16.0f, gx = (cw * 2.0f + gapx - tw * SH_COLS) / (SH_COLS - 1), gy = 18.0f * u;
+            for (int k = 0; k < SH_PAGE && first + k < g_sh_n; k++) {
+                const ImVec2 a(x0 + (float)(k % SH_COLS) * (tw + gx), by + 212.0f * u + (float)(k / SH_COLS) * (th + gy)), b(a.x + tw, a.y + th);
+                const bool over = free_ && t_in(m, a, b);
+                if (over && moved) { g_sh_sel = first + k; g_t_tabs = 0; }
+                const int st = pic_get(k, g_sh[first + k]);
+                dl->AddRectFilled(a, b, t_col(CARD, in), 6.0f * u);
+                if (st > 0) dl->AddImageRounded((ImTextureID)1, a, b, g_pic_r[k].a(), g_pic_r[k].b(), t_col(WHITE, in), 6.0f * u);
+                else t_text(dl, g_ft_small, 26.0f * u, (a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, 0.5f, t_col(GREY, in), st < 0 ? "Not readable" : "...");
+                if (first + k == g_sh_sel && !g_t_tabs) dl->AddRect(ImVec2(a.x - 3.0f * u, a.y - 3.0f * u), ImVec2(b.x + 3.0f * u, b.y + 3.0f * u), t_col(PINK, in), 8.0f * u, 0, 5.0f * u);
+                if (over && click) { g_sh_sel = first + k; g_sh_big = 1; }
+            }
+            snprintf(v, sizeof v, "%d of %d", g_sh_sel + 1, g_sh_n);
+            about = v;
+        } else {
+            const float h = 760.0f * u, w = h * 16.0f / 9.0f;
+            const ImVec2 a(bx + (bw - w) * 0.5f, by + 206.0f * u), b(a.x + w, a.y + h);
+            const int st = pic_get(SHOTS_SLOTS - 1, g_sh[g_sh_sel]);
+            dl->AddRectFilled(a, b, t_col(CARD, in), 6.0f * u);
+            if (st > 0) dl->AddImageRounded((ImTextureID)1, a, b, g_pic_r[SHOTS_SLOTS - 1].a(), g_pic_r[SHOTS_SLOTS - 1].b(), t_col(WHITE, in), 6.0f * u);
+            else t_text(dl, g_ft_small, 30.0f * u, (a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, 0.5f, t_col(GREY, in), st < 0 ? "Not readable" : "...");
+            for (int i = 0; i < 2; i++) {      /* the one before, the next */
+                if (i ? g_sh_sel >= g_sh_n - 1 : !g_sh_sel) continue;
+                const ImVec2 c(i ? b.x + 90.0f * u : a.x - 90.0f * u, (a.y + b.y) * 0.5f);
+                const bool over = free_ && t_in(m, ImVec2(c.x - 50.0f * u, c.y - 70.0f * u), ImVec2(c.x + 50.0f * u, c.y + 70.0f * u));
+                t_arrow(dl, c.x, c.y, 30.0f * u, i, t_col(PINK, (over ? 1.0f : 0.7f) * in));
+                if (over && click) t_act(i ? A_RIGHT : A_LEFT);
+            }
+            if (click && t_in(m, a, b)) g_sh_big = 0;
+            snprintf(v, sizeof v, "%.80s    (%d of %d)", g_sh[g_sh_sel], g_sh_sel + 1, g_sh_n);
+            if (strstr(v, ".png")) memmove(strstr(v, ".png"), strstr(v, ".png") + 4, strlen(strstr(v, ".png") + 4) + 1);
+            about = v;
+        }
     }
-    const float fy = by + 1010.0f * u;
-    t_glyph(dl, ImVec2(bx + 40.0f * u, fy - 26.0f * u), 52.0f * u, 1, t_col(NAVY, in));
-    if (click && !g_t_dlg && !(g_t_page == 1 && capturing()) && m.x >= bx + 20.0f * u && m.x < bx + 190.0f * u && m.y >= fy - 36.0f * u && m.y < fy + 36.0f * u) t_act(A_BACK);
-    t_text(dl, g_ft_small, 30.0f * u, bx + 100.0f * u, fy, 0.0f, t_col(NAVY, in), "Back");
-    t_glyph(dl, ImVec2(bx + bw - 250.0f * u, fy - 26.0f * u), 52.0f * u, 0, t_col(NAVY, in));
-    t_text(dl, g_ft_small, 30.0f * u, bx + bw - 190.0f * u, fy, 0.0f, t_col(NAVY, in), g_t_page == 1 && g_tc_sel >= TC_FIRST && g_tc_sel < TC_RESET ? "Rebind" : "Change");
-    if (g_t_page == 1 && capturing()) t_text(dl, g_ft_small, 28.0f * u, bx + bw * 0.5f, fy, 0.5f, t_col(NAVY, 0.8f * in), g_capture >= 0 ? "Press the new key or mouse button, or F1 to cancel." : "Press the new button, or HOME / Esc to cancel.");
-    else if (g_t_page == 1) t_text(dl, g_ft_small, 28.0f * u, bx + bw * 0.5f, fy, 0.5f, t_col(NAVY, 0.8f * in), tc_pad() ? "Saved for every controller of this kind." : "Enter changes a key, Delete removes it.");
-    if (pending) t_text(dl, g_ft_small, 28.0f * u, bx + bw * 0.5f, fy + 14.0f * u, 0.5f, t_col(NAVY, 0.8f * in), "* Takes effect the next time you start the game.");
+    /* the bottom line: what the keys do here, and about the chosen row */
+    const float fy = by + 1036.0f * u;
+    float x = x0;
+    struct { const char *key; int button; const char *what; int act; } hints[4] = {{"Esc", 1, g_t_page == 2 && g_sh_big ? "Back" : "Close", A_BACK}};
+    int nh = 1;
+    if (!g_sh_big) { hints[nh].key = "Q E"; hints[nh].button = 4; hints[nh].what = "Page"; hints[nh++].act = A_NEXT; }
+    if (g_t_page == 2) {
+        if (g_sh_n) { hints[nh].key = "Delete"; hints[nh].button = 3; hints[nh].what = "Delete"; hints[nh++].act = A_DELETE; }
+        hints[nh].key = "O"; hints[nh].button = 2; hints[nh].what = "Open the folder"; hints[nh++].act = A_FOLDER;
+    } else if (g_t_page == 1 && g_tc_sel >= TC_FIRST && g_tc_sel < TC_RESET) { hints[nh].key = "Delete"; hints[nh].button = 3; hints[nh].what = "Remove"; hints[nh++].act = A_DELETE; }
+    for (int i = 0; i < nh; i++) {
+        const float x1 = t_hintkey(dl, x, fy, u, in, hints[i].key, hints[i].button, hints[i].what);
+        if (click && m.x >= x && m.x < x1 - 20.0f * u && fabsf(m.y - fy) < 30.0f * u) t_act(hints[i].act);
+        x = x1;
+    }
+    const float right = x0 + cw * 2.0f + gapx;
+    if (pending && !about[0]) about = "* from the next start of the game";
+    t_fit(dl, g_ft_small, 28.0f * u, right, pending && about[0] != '*' ? fy - 17.0f * u : fy, 1.0f, right - x - 20.0f * u, t_col(capturing() ? PINK : GREY, in), about);
+    if (pending && about[0] != '*') t_text(dl, g_ft_small, 24.0f * u, right, fy + 17.0f * u, 1.0f, t_col(PINK, in), "* from the next start of the game");
 
-    if (g_t_dlg) {                             /* the game's dialog: a white box, two choices */
-        dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), IM_COL32(0, 0, 0, 90));
-        const ImVec2 a(bx + bw * 0.5f - 470.0f * u, by + 330.0f * u), b(bx + bw * 0.5f + 470.0f * u, by + 750.0f * u);
-        dl->AddRectFilled(ImVec2(a.x, a.y + 8.0f * u), ImVec2(b.x, b.y + 8.0f * u), IM_COL32(0, 0, 0, 50), 48.0f * u);
-        dl->AddRectFilled(a, b, IM_COL32_WHITE, 48.0f * u);
-        t_text(dl, g_ft_title, 46.0f * u, bx + bw * 0.5f, a.y + 95.0f * u, 0.5f, t_col(NAVY, 1), display_rate_choice() ? "Quit Tomodachi Life?" : "Quit the game?");
-        t_text(dl, g_ft_small, 30.0f * u, bx + bw * 0.5f, a.y + 170.0f * u, 0.5f, t_col(NAVY, 1), "Anything you haven't saved will be lost.");
+    if (g_t_dlg) {                             /* a question: two choices */
+        dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), t_col(INK, t_dark(0.6f)));
+        const ImVec2 a(bx + bw * 0.5f - 470.0f * u, by + 350.0f * u), b(bx + bw * 0.5f + 470.0f * u, by + 730.0f * u);
+        dl->AddRectFilled(a, b, t_col(0x121215, 1), 14.0f * u);
+        dl->AddRect(a, b, t_col(PINK, 1), 14.0f * u, 0, 3.0f * u);
+        t_text(dl, g_ft_title, 46.0f * u, bx + bw * 0.5f, a.y + 85.0f * u, 0.5f, t_col(WHITE, 1), g_t_dlg == 2 ? "Delete this screenshot?" : "Quit the game?");
+        t_text(dl, g_ft_small, 30.0f * u, bx + bw * 0.5f, a.y + 155.0f * u, 0.5f, t_col(GREY, 1), g_t_dlg == 2 ? "It is removed from your disk for good." : "Anything you haven't saved will be lost.");
         for (int k = 0; k < 2; k++) {
-            ImVec2 p(bx + bw * 0.5f + (k ? 30.0f : -330.0f) * u, a.y + 250.0f * u), q(p.x + 300.0f * u, p.y + 90.0f * u);
-            const bool over = m.x >= p.x && m.x < q.x && m.y >= p.y && m.y < q.y;
+            const ImVec2 p(bx + bw * 0.5f + (k ? 30.0f : -330.0f) * u, a.y + 230.0f * u), q(p.x + 300.0f * u, p.y + 90.0f * u);
+            const bool over = t_in(m, p, q);
             if (over && moved) g_t_dlg_sel = k;
-            t_card(dl, p, q, u, g_t_dlg_sel == k, 1.0f, t);
-            if (g_t_dlg_sel != k) dl->AddRect(p, q, t_col(0xD8D8D8, 1), (q.y - p.y) * 0.42f, 0, 3.0f * u);
-            t_text(dl, g_ft_row, 38.0f * u, (p.x + q.x) * 0.5f, (p.y + q.y) * 0.5f, 0.5f, t_col(NAVY, 1), k ? "Cancel" : "Quit");
-            if (over && click) { g_t_dlg_sel = k; t_act(A_OK); }
+            t_button(dl, p, q, u, g_t_dlg_sel == k, g_t_dlg_sel == k ? 1.0f : 0.66f, 1.0f, 38.0f * u, k ? "Cancel" : g_t_dlg == 2 ? "Delete" : "Quit");
+            if (over && clicked && asked) { g_t_dlg_sel = k; t_act(A_OK); break; }
         }
     }
 }
 
-/* for a few seconds after the game's first picture, a card in the top-left corner says where PC Settings are */
+/* for a few seconds after the game's first picture, a card in the top-left corner says where PC Settings are; the same card says that a screenshot was saved */
 static float t_hint(void) {
     static ULONGLONG t0;
     if (classic()) return 0.0f;
@@ -2097,7 +2246,16 @@ static float t_hint(void) {
     float e = (float)(GetTickCount64() - t0) / 1000.0f, a = e < 3.0f ? 0.0f : e < 3.3f ? (e - 3.0f) / 0.3f : e < 10.0f ? 1.0f : e < 10.3f ? (10.3f - e) / 0.3f : 0.0f;
     return a;
 }
-static void draw_hint(float a) {
+static char g_toast[96];
+static ULONGLONG g_toast_at;
+static void toast(const char *s) { snprintf(g_toast, sizeof g_toast, "%s", s); g_toast_at = GetTickCount64(); }
+static float t_toast(void) {
+    if (!g_toast[0]) return 0.0f;
+    const float e = (float)(GetTickCount64() - g_toast_at) / 1000.0f;
+    if (e > 3.3f) { g_toast[0] = 0; return 0.0f; }
+    return e < 3.0f ? 1.0f : (3.3f - e) / 0.3f;
+}
+static void draw_hint(float a, const char *say) {
     ImGuiIO &io = ImGui::GetIO();
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     float bw = io.DisplaySize.x, bh = bw * 9.0f / 16.0f;
@@ -2105,22 +2263,28 @@ static void draw_hint(float a) {
     const float bx = (io.DisplaySize.x - bw) * 0.5f, by = (io.DisplaySize.y - bh) * 0.5f, u = bh / 1080.0f;
 #if defined(__ANDROID__)
     const char *s = "PC Settings: the Back button";
-#elif defined(_WIN32)
-    const char *s = "PC Settings: F1 or the HOME button";
 #else
-    const char *s = "PC Settings: F1, or hold - and +";      /* (a Steam Deck's HOME button is Steam's) */
+    char s[96], k[32];
+    shot_key_text(k, sizeof k);
+#ifdef _WIN32
+    snprintf(s, sizeof s, shots_key() ? "PC Settings: F1 or HOME     Screenshot: %s" : "PC Settings: F1 or HOME", k);
+#else
+    snprintf(s, sizeof s, shots_key() ? "PC Settings: F1, or hold - and +     Screenshot: %s" : "PC Settings: F1, or hold - and +", k);      /* (a Steam Deck's HOME button is Steam's) */
 #endif
-    const float tw = g_ft_small->CalcTextSizeA(30.0f * u, FLT_MAX, 0.0f, s).x;
-    const ImVec2 p(bx + 40.0f * u, by + 40.0f * u), q(p.x + tw + 64.0f * u, p.y + 68.0f * u);      /* top left: the game's speech bubbles are at the bottom */
-    dl->AddRectFilled(ImVec2(p.x, p.y + 6.0f * u), ImVec2(q.x, q.y + 6.0f * u), t_col(0xE0A800, 0.6f * a), 34.0f * u);
-    dl->AddRectFilled(p, q, t_col(0xFFFFFF, a), 34.0f * u);
-    t_text(dl, g_ft_small, 30.0f * u, p.x + 32.0f * u, (p.y + q.y) * 0.5f, 0.0f, t_col(NAVY, a), s);
+#endif
+    if (!say) say = s;
+    const float tw = t_wide(g_ft_small, 30.0f * u, say), lg = g_logo_r.w ? 64.0f * u : 0.0f;
+    const ImVec2 p(bx + 40.0f * u, by + 40.0f * u), q(p.x + tw + lg + 56.0f * u, p.y + 72.0f * u);      /* top left: the games' speech bubbles are at the bottom */
+    dl->AddRectFilled(p, q, t_col(INK, t_dark(0.86f) * a), 12.0f * u);
+    dl->AddRect(p, q, t_col(PINK, a), 12.0f * u, 0, 2.5f * u);
+    if (lg > 0) dl->AddImage((ImTextureID)1, ImVec2(p.x + 14.0f * u, p.y + 4.0f * u), ImVec2(p.x + 78.0f * u, p.y + 68.0f * u), g_logo_r.a(), g_logo_r.b(), t_col(WHITE, a));
+    t_text(dl, g_ft_small, 30.0f * u, p.x + lg + 30.0f * u, (p.y + q.y) * 0.5f, 0.0f, t_col(WHITE, a), say);
 }
 
 static void set_open(int on) {
     if (on == (g_open != 0)) return;
     if (on) {
-        g_t_sel = 0; g_t_dlg = 0; g_t_opened = 1; g_t_page = 0;
+        g_t_sel = 0; g_t_dlg = 0; g_t_opened = 1; g_t_tabs = 0; t_page(0);
         while (!t_shown(g_t_sel)) g_t_sel++;
         InterlockedExchange(&g_open, 1);
         InterlockedExchange(&g_guard, 1);
@@ -2254,6 +2418,9 @@ static void tomo_test_tick(void) {
     static long long at = -2, step_at;
     static int step;
     static int hint_shot;
+    static long long snap = -2;                /* TOMO_SHOT_AT=<frame>: the screenshot key pressed there */
+    if (snap == -2) { const char *e = getenv("TOMO_SHOT_AT"); snap = e && e[0] ? atoll(e) : -1; }
+    if (snap >= 0 && g_frame >= snap) { snap = -1; shots_request(); }
     if (at == -2) { const char *e = getenv("TOMO_MENU_TEST"); at = e && e[0] ? atoll(e) : -1; }
     if (at >= 0 && !hint_shot && t_hint() >= 1.0f) { test_shot("tomo_hint"); hint_shot = 1; }
     if (at < 0 || g_frame < at || step < 0) return;
@@ -2261,23 +2428,28 @@ static void tomo_test_tick(void) {
     switch (step) {
     case 0: if (getenv("TOMO_MENU_PAGE") && !strcmp(getenv("TOMO_MENU_PAGE"), "window")) { test_shot("window"); step = -1; break; }      /* =window: the window's picture as it is, nothing opened (stats_overlay = on) */
             if (getenv("TOMO_MENU_PAGE") && !strcmp(getenv("TOMO_MENU_PAGE"), "framegen")) { if (t >= step_at + 600) { t_change(T_FRAMEGEN, 1); step_at = t; } break; }      /* =framegen: on / off every 600 pictures */
-            set_open(1); if (getenv("TOMO_MENU_PAGE") && !strncmp(getenv("TOMO_MENU_PAGE"), "controls", 8)) tc_open(); step = 1; step_at = t; break;      /* TOMO_MENU_PAGE=controls: that page */
-    case 1: if (t - step_at >= 20) { test_shot("tomo_page"); step = g_t_page == 1 ? 10 : 2; } break;      /* (the Controls page: its picture only) */
+            set_open(1); if (getenv("TOMO_MENU_PAGE") && !strncmp(getenv("TOMO_MENU_PAGE"), "shots", 5)) t_page(2); if (getenv("TOMO_MENU_PAGE") && !strncmp(getenv("TOMO_MENU_PAGE"), "controls", 8)) tc_open(); step = 1; step_at = t; break;      /* TOMO_MENU_PAGE=controls: that page */
+    case 1: if (t - step_at >= 20) { test_shot("tomo_page"); step = g_t_page == 1 ? 10 : g_t_page == 2 ? 20 : 2; } break;      /* (the Controls page: its picture only) */
     case 10: if (g_shot_req) break;            /* then: Y waits for a click, gets one (TOMO_MENU_PAGE=controls:bind), and the page with it */
         if (!strstr(getenv("TOMO_MENU_PAGE"), ":bind")) { set_open(0); step = -1; break; }
         g_tc_dev = -1; g_tc_sel = TC_FIRST + 3; tc_act(A_OK); step = 11; step_at = t; break;
     case 11: if (t - step_at >= 10) { test_shot("tomo_wait"); step = 12; } break;
     case 12: if (!g_shot_req) { q_push(EV_BTN, 1, 1); q_push(EV_BTN, 1, 0); step = 13; step_at = t; } break;
     case 13: if (t - step_at >= 10) { test_shot("tomo_bound"); step = 14; } break;
-    case 14: if (!g_shot_req) { for (int i = 0; i < 16; i++) t_act(A_DOWN); step = 15; step_at = t; } break;
+    case 14: if (!g_shot_req) { t_page(2); step = 15; step_at = t; } break;
     case 15: if (t - step_at >= 10) { test_shot("tomo_rest"); step = 16; } break;
     case 16: if (!g_shot_req) { set_open(0); step = -1; } break;
     case 3: t_act(A_DOWN); t_act(A_DOWN); t_act(A_RIGHT); step = 4; step_at = t; break;
     case 4: if (t - step_at >= 10) { test_shot("tomo_changed"); step = 5; } break;
-    case 6: t_act(A_UP); t_act(A_UP); t_act(A_UP); t_act(A_OK); step = 7; step_at = t; break;      /* Resolution -> up past the top -> Quit */
+    case 6: g_t_sel = T_QUIT; t_act(A_OK); step = 7; step_at = t; break;      /* Resolution -> up past the top -> Quit */
     case 7: if (t - step_at >= 10) { test_shot("tomo_quit"); step = 8; } break;
     case 9: t_act(A_BACK); g_t_sel = T_RES; t_act(A_LEFT); t_act(A_BACK);
         printf("menu: test: tomo: dialog closed, resolution back, screen closing\n"); fflush(stdout); step = -1; break;
+    case 20: if (!g_shot_req) { t_act(A_RIGHT); t_act(A_OK); step = 21; step_at = t; } break;      /* =shots: the second picture large, then the question before deleting */
+    case 21: if (t - step_at >= 40) { test_shot("tomo_big"); step = 22; } break;
+    case 22: if (!g_shot_req) { t_act(A_DELETE); step = 23; step_at = t; } break;
+    case 23: if (t - step_at >= 10) { test_shot("tomo_ask"); step = 24; } break;
+    case 24: if (!g_shot_req) { t_act(A_BACK); set_open(0); step = -1; } break;
     case 2: case 5: case 8: if (!g_shot_req) step++; break;
     }
 }
@@ -2322,7 +2494,8 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
     }
     if (g_open && capturing()) { if (g_pcap < 0 && (down & (BIT(B_HOME) | BIT(B_CAPTURE)))) capture_cancel("Home / Capture"); }      /* Home cancels a rebinding instead of closing */
     else {
-        if (down & (BIT(B_HOME) | BIT(B_CAPTURE))) menu_request_toggle();      /* nnhid_menu_buttons bits 16 / 17: never seen by the game */
+        if (down & BIT(B_CAPTURE)) shots_request();
+        if (down & BIT(B_HOME)) menu_request_toggle();      /* nnhid_menu_buttons bits 16 / 17: never seen by the game */
         if (g_open && (down & BIT(B_PLUS))) menu_request_toggle();
     }
     if (g_open) capture_tick(down);
@@ -2332,7 +2505,9 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
 #ifndef _WIN32
     if (!g_open) InterlockedExchange(&g_text_want, 0);      /* the window thread turns SDL's text input off */
 #endif
-    const float hint = g_open ? 0.0f : t_hint();
+    {   char nm[SHOTS_NAME]; const int news = shots_news(nm, sizeof nm);
+        if (news) { toast(news > 0 ? "Screenshot saved" : "The screenshot could not be saved"); if (g_open && g_t_page == 2 && !g_t_dlg) sh_refresh(); } }
+    const float said = t_toast(), hint = said > 0.0f ? said : g_open ? 0.0f : t_hint();
     if (!g_open && !S.overlay && !S.stats && !g_notice_on && !popup_on() && hint <= 0.0f) { Ev drop[8]; while (q_take(drop, 8) == 8) continue; return 0; }
     if (!g_im_ready) im_init(height);
     ImGuiIO &io = ImGui::GetIO();
@@ -2348,7 +2523,12 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
         static const int btn_vk[5] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2};
         if (g_capture >= 0 && e.b && (e.type == EV_KEY || (e.type == EV_BTN && e.a >= 0 && e.a < 5))) {      /* a new keyboard binding: a key or a mouse button */
             if (e.type == EV_BTN) e.a = btn_vk[e.a];
-            if (e.a == VK_TAB || e.a == VK_F1 + 10 || e.a == VK_F1 + 11) continue;      /* ours: fast-forward, full screen */
+            if (e.a == VK_TAB || e.a == VK_F1 + 1 || e.a == VK_F1 + 10) continue;      /* ours: fast-forward, the numbers, full screen */
+            if (g_capture == CAP_SHOT) {        /* a key nothing else has */
+                if (e.type == EV_BTN || nnpad_kb_uses(e.a)) { toast("The game uses that one already"); g_cap_t0 = GetTickCount64(); continue; }
+                shots_key_set(e.a); g_capture = -1; continue;
+            }
+            if (e.a == shots_key()) { toast("That key takes screenshots"); g_cap_t0 = GetTickCount64(); continue; }
             { nnpad_kb_bind(g_capture, e.a); char nm[16]; nnpad_vk_name(e.a, nm, sizeof nm); printf("menu: keyboard %s bound to %s\n", nnpad_target_name(g_capture), nm); fflush(stdout); g_capture = -1; }
             continue;
         }
@@ -2363,11 +2543,6 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
         case EV_CHAR: io.AddInputCharacter((unsigned int)e.a); break;      /* a code point (SDL's text is UTF-8) */
 #endif
         case EV_KEY:
-            if (!classic() && e.b && e.a == VK_DELETE && g_t_page == 1 && !capturing() && g_tc_sel >= TC_FIRST && g_tc_sel < TC_RESET) {      /* this button has no key any more */
-                const int target = k_tc_target[g_tc_sel - TC_FIRST]; const NnPadDev *d = tc_pad();
-                if (d) nnpad_target_set(d->index, 1, target, "none"); else nnpad_kb_bind(target, 0);
-                break;
-            }
             if (!classic()) { if (e.b && t_key_act(e.a) >= 0) t_act(t_key_act(e.a)); break; }      /* the game-styled screen takes the keys itself */
             if (e.a == VK_ESCAPE && e.b && !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen(NULL, ImGuiPopupFlags_AnyPopupId)) { menu_request_toggle(); break; }
             if (e.a == VK_CONTROL) io.AddKeyEvent(ImGuiMod_Ctrl, e.b != 0);
@@ -2418,8 +2593,8 @@ extern "C" int menu_frame(int width, int height, MenuDraw *out) {
         ImGui::PopStyleColor();
         if (!InterlockedExchange(&g_popup_drawn, 1)) { printf("menu: online popup drawn (presented frame %lld): %s: %s\n", g_frame, title, text); fflush(stdout); }
     }
-    if (g_open && !osk_active()) { if (classic()) draw_menu(width, height); else draw_tomo(); }
-    else if (hint > 0.0f) draw_hint(hint);
+    if (g_open && !osk_active()) { if (classic()) draw_menu(width, height); else draw_koharu(); }
+    if (hint > 0.0f && !osk_active()) draw_hint(hint, said > 0.0f ? g_toast : NULL);
     ImGui::Render();
 #ifndef _WIN32
     InterlockedExchange(&g_text_want, g_open && io.WantTextInput ? 1 : 0);      /* a text box is active: SDL's text input on (window thread) */

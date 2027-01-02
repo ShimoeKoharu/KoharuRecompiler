@@ -63,6 +63,7 @@ static double round_box(double x, double y, double h, double c) {      /* distan
     double ax = fabs(x) - (h - c), ay = fabs(y) - (h - c);
     return hypot(ax > 0 ? ax : 0, ay > 0 ? ay : 0) + (ax > ay ? (ax < 0 ? ax : 0) : (ay < 0 ? ay : 0)) - c;
 }
+static int g_label_only;                           /* key(): what is printed on the key, without the key */
 static void key(float *o, int n, double cx, double cy, double r, const char *t) {
     int len = (int)strlen(t), sign = (uint8_t)t[0] <= 11, sw = 0, sh = 0, sx = 0, sy = 0;
     uint8_t *bits = NULL;
@@ -88,7 +89,7 @@ static void key(float *o, int n, double cx, double cy, double r, const char *t) 
         }
         int bx = x - sx, by = sy - (-y - 1);       /* (the sign's y goes up: texel row v there is row -v - 1 here) */
         if (bits && bx >= 0 && by >= 0 && bx < sw && by < sh) label = bits[by * sw + bx] / 255.f;
-        float v = unit(cap - label);
+        float v = g_label_only ? label : unit(cap - label);
         if (v > o[y * n + x]) o[y * n + x] = v;
     }
     free(bits);
@@ -185,12 +186,99 @@ int keyicon_make(uint8_t *px, int w, int h, int keys) {
     return 2;
 }
 
+/* A disc of one colour with a button's letter cut out (Miitopia's "A Battle!" in a fight and the sign over a person to talk to:
+ * pictures, where its other prompts are characters of the font, keyfont.c). Top row first; returns as keyicon_make. */
+int keydisc_make(uint8_t *px, int w, int h, int keys) {
+    static const struct { char c; int8_t target; } k_face[] = {{'A', 0}, {'B', 1}, {'X', 2}, {'Y', 3}, {'L', 6}, {'R', 7}};
+    if (g_main.text_size != 0xcaf9e0 || w < 28 || w > 160 || h < 28 || h > 160) return 0;
+    int x0 = w, x1 = -1, y0 = h, y1 = -1, X0 = w, X1 = -1, Y0 = h, Y1 = -1;
+#define ALPHA(x, y) px[((size_t)(y) * (size_t)w + (size_t)(x)) * 4 + 3]
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) if (ALPHA(x, y) > 127) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    if (x1 - x0 < 20 || abs((x1 - x0) - (y1 - y0)) > 2) return 0;
+    double cx = (x0 + x1 + 1) / 2.0, cy = (y0 + y1 + 1) / 2.0, r = (x1 - x0 + 1) / 2.0;
+    const uint8_t *mid = px + ((size_t)cy * (size_t)w + (size_t)(x0 + 2)) * 4;
+    uint8_t rgb[3] = {mid[0], mid[1], mid[2]};
+    for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {      /* a disc: solid near its edge, nothing outside, one colour */
+        double q = hypot(x + .5 - cx, y + .5 - cy) / r;
+        const uint8_t *p = &ALPHA(x, y) - 3;
+        if (q > 1.06 ? p[3] > 60 : q > .78 && q < .94 && p[3] < 200) return 0;
+        if (p[3] > 200 && abs(p[0] - rgb[0]) + abs(p[1] - rgb[1]) + abs(p[2] - rgb[2]) > 24) return 0;
+        if (q < .8 && p[3] < 128) { if (x < X0) X0 = x; if (x > X1) X1 = x; if (y < Y0) Y0 = y; if (y > Y1) Y1 = y; }
+    }
+    if (Y1 - Y0 < .7 * r || X1 - X0 < .4 * r) return 0;
+    double e1 = 9, e2 = 9; int best = -1;
+    for (int i = 0; i < (int)(sizeof k_face / sizeof k_face[0]); i++) {      /* the hole against each letter, laid over it */
+        const char *s = strokes(k_face[i].c);
+        double lo, hi, thick = 1.0, e = 0; int n = 0;
+        letter_span(s, &lo, &hi); lo -= thick; hi += thick;
+        for (int y = Y0; y <= Y1; y++) for (int x = X0; x <= X1; x++, n++)
+            e += fabs((ALPHA(x, y) < 128) - (letter_far(s, lo + (x + .5 - X0) * (hi - lo) / (X1 - X0 + 1), 12 + thick - (y + .5 - Y0) * (12 + 2 * thick) / (Y1 - Y0 + 1)) < thick));
+        e /= n;
+        if (e < e1) { e2 = e1; e1 = e; best = i; } else if (e < e2) e2 = e;
+    }
+#undef ALPHA
+    if (e1 > .2 || e2 < 1.4 * e1) return 0;
+    if (!keys) return 1;
+    char b[16];
+    const char *t = nnfontll_key_text(k_face[best].target, b);
+    int n = w > h ? w : h;
+    float *o = t && t[0] ? calloc((size_t)n * (size_t)n, sizeof *o) : NULL;
+    if (!o) return 1;
+    key(o, n, cx, cy, r, t);
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { uint8_t *p = px + ((size_t)y * (size_t)w + (size_t)x) * 4; memcpy(p, rgb, 3); p[3] = (uint8_t)(o[y * n + x] * 255 + .5f); }
+    free(o);
+    return 2;
+}
+
+/* The same for the sign over a person to talk to: a white "A" with its shadow below, by itself (the balloon is another picture). */
+int keyletter_make(uint8_t *px, int w, int h, int keys) {
+    if (g_main.text_size != 0xcaf9e0 || w < 64 || w > 160 || h < 64 || h > 160) return 0;
+    int x0 = w, x1 = -1, y0 = h, y1 = -1, white = 0, dark = 0, low = 0;
+    uint8_t shade[3] = {0, 0, 0};
+#define PX(x, y) (px + ((size_t)(y) * (size_t)w + (size_t)(x)) * 4)
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        const uint8_t *p = PX(x, y);
+        if (p[3] < 128) continue;
+        if (p[0] > 200 && p[1] > 200 && p[2] > 200) { white++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+        else { dark++; if (p[3] > 240 && p[0] < 80) { memcpy(shade, p, 3); low = y; } }
+    }
+    int W = x1 - x0 + 1, H = y1 - y0 + 1, drop = low - y1;
+    if (white < 400 || dark * 20 < white || dark > white || H < 30 || W * 10 < H * 7 || W * 10 > H * 13 || drop < 2 || drop > H / 4) return 0;
+    const char *s = strokes('A');
+    double e = 0;
+    for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
+        const uint8_t *p = PX(x, y);
+        e += fabs((p[3] > 127 && p[0] > 128) - (letter_far(s, -1 + (x + .5 - x0) * 10 / W, 13 - (y + .5 - y0) * 14 / H) < 1.1));
+    }
+    if (e / (W * H) > .2) return 0;
+    if (!keys) return 1;
+    char b[16];
+    const char *t = nnfontll_key_text(0, b);
+    int n = w > h ? w : h, one = t && (uint8_t)t[0] > 11 && !t[1];
+    float *o = t && t[0] ? calloc((size_t)n * (size_t)n, sizeof *o) : NULL;
+    if (!o) return 1;
+    g_label_only = 1; key(o, n, (x0 + x1 + 1) / 2.0, (y0 + y1 + 1) / 2.0, one ? H : .62 * (W > H ? W : H) * (w > 130 ? 1.5 : 1.0), t); g_label_only = 0;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        float a = o[y * n + x], below = 0;
+        for (int k = 1; k <= drop && k <= y; k++) if (o[(y - k) * n + x] > below) below = o[(y - k) * n + x];
+        uint8_t *p = PX(x, y);
+        float all = a + below * (1 - a);
+        for (int k = 0; k < 3; k++) p[k] = all > 0 ? (uint8_t)((255 * a + shade[k] * below * (1 - a)) / all + .5f) : 255;
+        p[3] = (uint8_t)(all * 255 + .5f);
+    }
+#undef PX
+    free(o);
+    return 2;
+}
+
 /* ---- the texts of one letter. TMPro.TextMeshProUGUI::InternalUpdate runs once a frame for every text that is shown; this (x0)
  * has its string at +0xd0 (a C# string: class, monitor, length at +0x10, UTF-16 from +0x14) and set_text makes it anew. The
  * strings put in are ours and stay, so a text that holds one tells which button it was. */
 typedef struct { uint64_t cls, monitor; int32_t len; uint16_t s[41]; } Str;
 #define NB 8
 static Str g_str[2][NB];                           /* [1]: the key; [0]: the button's letter again */
+static volatile LONG64 g_badge_at[NB];              /* when each button was last on the screen */
+int keyunity_back_shown(void) { return g_badge_at[1] && (LONG64)GetTickCount64() - g_badge_at[1] < 200; }      /* "B" is: a menu or the battle's commands (nnhid.c esc_goes) */
 static ImportFn g_update;
 static uint64_t g_set_text;
 static void str_put(Str *d, uint64_t cls, const char *s) {
@@ -198,6 +286,20 @@ static void str_put(Str *d, uint64_t cls, const char *s) {
     d->cls = cls; d->monitor = 0;
     for (; s[n] && n < 40; n++) d->s[n] = (uint16_t)(uint8_t)s[n];
     d->s[n] = 0; d->len = n;
+}
+/* A button's letter, or a line of speech that is being written and has come as far as its first letter ("A" of "Anyway")? A
+ * text that was ever longer is speech; any other is a button once its letter has stood for a few updates. (A place in memory
+ * is given out again: a letter that stands for long is a button's whatever was there before.) */
+static int is_badge(uint64_t self, int letter) {
+    static struct { uint64_t self; int16_t letter, n; uint8_t speech, badge; } seen[1024];
+    size_t h = (size_t)((self >> 4) * 0x9E3779B97F4A7C15ull >> 54);
+    if (seen[h].self != self) { if (letter < 0) return 0; memset(&seen[h], 0, sizeof seen[h]); seen[h].self = self; seen[h].letter = -1; }      /* (one that loses its place is counted again) */
+    if (letter < 0) { seen[h].speech = 1; seen[h].badge = 0; seen[h].letter = -1; return 0; }
+    if (seen[h].badge) return 1;
+    if (seen[h].letter != letter) { seen[h].letter = (int16_t)letter; seen[h].n = 0; }
+    if (++seen[h].n < (seen[h].speech ? 180 : 8)) return 0;
+    seen[h].badge = 1; seen[h].speech = 0;
+    return 1;
 }
 static void text_hook(Ctx *c, void *user) {
     static const char *const name[NB] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR"};
@@ -207,12 +309,15 @@ static void text_hook(Ctx *c, void *user) {
     if (!(calls++ & 63)) { style = nnpad_glyph_style() == 2; serial = nnpad_kb_serial(); }
     uint64_t self = c->x[0], s = rd64(self + 0xd0);
     int at = -1, own = -1;
+    { void mousetouch_text(Ctx *c, uint64_t text); mousetouch_text(c, self); }
     if (s >= (uint64_t)(uintptr_t)g_str && s < (uint64_t)(uintptr_t)(g_str + 2)) { int i = (int)((s - (uint64_t)(uintptr_t)g_str) / sizeof(Str)); own = i / NB; at = i % NB; }
     else if (style == 1 && s) {
         const Str *t = (const Str *)(uintptr_t)s;
         if (t->len == 1) { for (int i = 0; i < 6; i++) if (t->s[0] == name[i][0]) at = i; }
         else if (t->len == 2 && t->s[0] == 'Z' && (t->s[1] == 'L' || t->s[1] == 'R')) at = t->s[1] == 'L' ? 6 : 7;
+        if (t->len > 0 && !is_badge(self, at)) at = -1;
     }
+    if (at >= 0) { void mousetouch_badge(Ctx *c, uint64_t text, int which); InterlockedExchange64(&g_badge_at[at], (LONG64)GetTickCount64()); mousetouch_badge(c, self, at); }
     if (at >= 0 && (own != style || (style == 1 && made != serial))) {
         static const char *const sign[] = {"", "Enter", "Space", "Back", "Tab", "Left", "Up", "Right", "Down", "LMB", "RMB", "MMB"};
         if (made != serial) {
@@ -224,7 +329,7 @@ static void text_hook(Ctx *c, void *user) {
                 if (!k || !k[0]) k = name[i];
                 if ((uint8_t)k[0] <= 11) k = sign[(int)k[0]];
                 int len = (int)strlen(k);
-                if (len > 1) snprintf(out, sizeof out, "<size=%d%%>%s</size>", len > 3 || strchr(k, 'M') ? 42 : 58, k); else snprintf(out, sizeof out, "%s", k);      /* (a word in the room of a letter) */
+                if (len > 1) snprintf(out, sizeof out, "<nobr><size=%d%%>%s</size></nobr>", len > 4 ? 35 : len > 3 || strchr(k, 'M') ? 42 : 58, k); else snprintf(out, sizeof out, "%s", k);      /* (a word in the room of a letter) */
                 str_put(&g_str[1][i], cls, out); str_put(&g_str[0][i], cls, name[i]);
                 n++;
             }

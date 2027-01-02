@@ -47,7 +47,7 @@ class Shortcuts(unittest.TestCase):
                 os.path.join(self.data, 'applications', g.app_id() + '.desktop')]
 
     def launcher(self, g):
-        with open(os.path.join(self.data, 'tomodachi-recomp' if g.id == games.DEFAULT else 'koharu-recompiler/' + g.id, 'launch.sh')) as f:
+        with open(os.path.join(self.data, 'koharu', g.short, 'launch.sh')) as f:
             return f.read()
 
     def run_it(self, *args):
