@@ -8913,7 +8913,13 @@ static void tex_retire(Tex *t) {                       /* the texture is gone: n
  * draws use is the texture pool's entry, plain data that stays good until it is written anew or the memory goes. Nintendo EPD's
  * "agl" library counts on it (Super Mario 3D World, 0x710075bb70: it finds the entry of a texture it has seen before and does
  * not register it again); with the texture gone at the first copy the scene's picture was missing in the last pass: black.
- * So: given back through a copy while an entry still names it, the texture stays until the entry or its memory goes. */
+ * So: given back through a copy while an entry still names it, the texture stays until the entry or its memory goes.
+ * Miitopia gives back the object itself and goes on drawing through the entry: the paper every layout's panels are multiplied
+ * with (1024x1024, 11 entries) belongs to the layout loaded first, and when that one closed the others' panels, buttons and
+ * backdrops were black. So the same for the object itself, on Vulkan (gl_housekeeping has its own rule), but for render
+ * targets: a game makes those anew every frame, and their pictures are not in its memory. The image of a texture kept so goes
+ * while nothing draws it and is made again from the game's memory (nvn_vk_draw.c kept_age). TOMO_TEXKEEP=0: copies only. */
+static int tex_keep_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("TOMO_TEXKEEP"); on = !e || atoi(e); } return on && g_rb == &rb_vk; }
 static void tex_finalize(Ctx *c) {
     if (g_rb == &rb_vk) gl_barrier();                    /* OpenGL: the deferred free after the queued commands is enough (see gl_housekeeping) */
     Tex *t = hobj(A0, K_TEX);
@@ -8921,23 +8927,25 @@ static void tex_finalize(Ctx *c) {
     if (g_pool_log_tex == t && g_pool_log_n++ < 400) printf("poollog: frame %lld: that texture is finalized through the object at %llx (made at %llx), pool entries %d, dead %d, from %llx\n", (long long)g_st.frames, (unsigned long long)A0, (unsigned long long)t->guest, (int)t->pool_refs, (int)t->dead, (unsigned long long)c->x[30]);
     wr32(A0 + 8, 0);
     nvn_label_drop(A0);
-    if (A0 != t->guest && t->pool_refs > 0 && !t->dead) {
+    if (t->pool_refs > 0 && !t->dead && (A0 != t->guest || (tex_keep_on() && !t->rt_tick && t->mem))) {
         static LONG said;
         if (!InterlockedExchange(&t->kept, 1) && InterlockedIncrement(&said) <= 3)
-            printf("nvn: texture %dx%d format 0x%x given back through a copy of its object: kept for its texture pool entry\n", t->b.width, t->b.height, t->b.format);
+            printf("nvn: texture %dx%d format 0x%x given back while a texture pool entry names it: kept for the entry\n", t->b.width, t->b.height, t->b.format);
         return;
     }
     tex_retire(t);
 }
 /* nvn_stub.c, nvnMemoryPoolFinalize: the textures kept for a pool entry end with their memory */
 void nvn_front_kept_gone(uint64_t mem, uint64_t size) {
+    int waited = 0;
     for (;;) {
         Tex *t = NULL;
         AcquireSRWLockShared(&g_tex_range_lock);
         for (size_t i = tex_range_lower(mem); i < g_tex_range_count && g_tex_ranges[i].begin < mem + size && !t; i++) if (g_tex_ranges[i].tex->kept) t = g_tex_ranges[i].tex;
         ReleaseSRWLockShared(&g_tex_range_lock);
         if (!t) return;
-        gl_barrier();
+        if (!waited) gl_barrier();                     /* (one wait: a pool can end with many of them) */
+        waited = 1;
         t->kept = 0;
         tex_retire(t);
     }

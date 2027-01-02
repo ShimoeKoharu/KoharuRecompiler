@@ -852,6 +852,19 @@ static void vk_drop(int kind, void *host) {
     if (g_ngarbage == g_garbage_cap) { g_garbage_cap = g_garbage_cap ? g_garbage_cap * 2 : 256; g_garbage = realloc(g_garbage, sizeof *g_garbage * (size_t)g_garbage_cap); }
     g_garbage[g_ngarbage].vt = vt; g_garbage[g_ngarbage++].serial = R.serial + 1;       /* the command buffer being recorded may still name it */
 }
+/* After a present: a texture the game gave back that lives on for a pool entry (nvn_gl.c tex_finalize) and that nothing drew for
+ * five seconds loses its image; the next draw that names it makes it again from the game's memory. One the GPU wrote or that came
+ * packaged is not in that memory: it keeps its image. */
+static void kept_age(long long frame) {
+    if (frame % 60) return;
+    for (VTex *vt = g_vtex_all, *n; vt; vt = n) {
+        Tex *t = vt->t;
+        n = vt->next;
+        if (!t || t->vk != vt || !t->kept || t->dead || t->gpu_written || t->rt_tick || t->b.packaged || frame - t->last_bind < 300) continue;
+        vk_drop(K_TEX, t);
+        t->uploaded = 0; t->ww_hashed = 0; t->checked = 0;
+    }
+}
 static int lvl_(int v, int l) { v >>= l; return v > 0 ? v : 1; }
 /* Track O. A temporary image of w x h (one level, one layer, the format of `like`) for an upload into, or a read-back from,
  * an image that is smaller than the game's texture. The command buffer is being recorded; the image goes when it has finished. */
@@ -1296,6 +1309,7 @@ static VTex *vt_get2(Tex *t, int sync) {
         }
     }
     vt_check(vt);
+    t->last_bind = nvn_front_frame_next();
     if (made) alias_inherit_vk(t);
     if (sync && nvn_front_tex_changed(t)) {
         if (!tu0) tu0 = tk();
@@ -5407,6 +5421,7 @@ swap: ;
         g_up_fr_tk = g_up_fr_bytes = 0; g_up_fr_n = 0;
         tex_ahead(frame);
         vpool_age();
+        kept_age(frame);
     }
     if (frame % 300 == 0) {                      /* where the render thread's time went, per frame, in the last 300 frames */
         static LONG64 last[12], last_sets, last_flush, last_reused, last_disp;
